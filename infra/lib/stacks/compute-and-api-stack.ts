@@ -3,9 +3,13 @@ import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
@@ -16,6 +20,9 @@ export interface ComputeAndApiStackProps extends cdk.StackProps {
   userPool: cognito.IUserPool;
   mainTable: dynamodb.ITable;
   quarantineBucket: s3.IBucket;
+  cvQueue?: sqs.IQueue;
+  stateMachine?: sfn.IStateMachine;
+  webSocketCallbackUrl?: string;
   webAclArn?: string;
 }
 
@@ -27,6 +34,7 @@ export class ComputeAndApiStack extends cdk.Stack {
   public readonly companiesFunction: lambda.Function;
   public readonly applicationsFunction: lambda.Function;
   public readonly usersFunction: lambda.Function;
+  public readonly aiReviewFunction: nodejs.NodejsFunction;
   public readonly webAclAssociation?: wafv2.CfnWebACLAssociation;
   public readonly distribution: cloudfront.Distribution;
 
@@ -187,12 +195,16 @@ export class ComputeAndApiStack extends cdk.Stack {
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
-        QUARANTINE_BUCKET: quarantineBucket.bucketName
+        QUARANTINE_BUCKET: quarantineBucket.bucketName,
+        CV_QUEUE_URL: props.cvQueue?.queueUrl || ''
       }
     });
     mainTable.grantReadWriteData(this.applicationsFunction);
     quarantineBucket.grantPut(this.applicationsFunction);
     quarantineBucket.grantRead(this.applicationsFunction);
+    if (props.cvQueue) {
+      props.cvQueue.grantSendMessages(this.applicationsFunction);
+    }
 
     // 4.4 Users & Profiles Lambda Function
     this.usersFunction = new lambda.Function(this, 'UsersFunction', {
@@ -209,6 +221,54 @@ export class ComputeAndApiStack extends cdk.Stack {
       }
     });
     mainTable.grantReadWriteData(this.usersFunction);
+
+    // 4.5 AI Review, Rescore & Talent Pool Lambda Function (NodejsFunction with esbuild for Zod)
+    const backendDir = path.join(__dirname, '../../../backend');
+    this.aiReviewFunction = new nodejs.NodejsFunction(this, 'AiReviewFunction', {
+      functionName: `${config.projectName}-${config.stage}-ai-review`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/ai-review/index.ts'),
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 512,
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node20'
+      },
+      environment: {
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        STATE_MACHINE_ARN: props.stateMachine?.stateMachineArn || '',
+        WS_API_ENDPOINT: props.webSocketCallbackUrl || '',
+        BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
+      }
+    });
+    mainTable.grantReadWriteData(this.aiReviewFunction);
+    if (props.stateMachine) {
+      props.stateMachine.grantStartExecution(this.aiReviewFunction);
+    }
+    this.aiReviewFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowBedrockTalentRediscovery',
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0`,
+          'arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0',
+          'arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0'
+        ]
+      })
+    );
+    this.aiReviewFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowWebSocketPushFromManualReview',
+        actions: ['execute-api:ManageConnections'],
+        resources: [`arn:aws:execute-api:${this.region}:${this.account}:*/*/@connections/*`]
+      })
+    );
 
     const cognitoAuthMethodOptions: apigateway.MethodOptions = {
       authorizer: this.authorizer,
@@ -235,6 +295,13 @@ export class ComputeAndApiStack extends cdk.Stack {
     // GET /api/v1/jobs/{id}/applications (Recruiter: view job applicants)
     const jobApplicationsResource = jobIdResource.addResource('applications');
     jobApplicationsResource.addMethod('GET', new apigateway.LambdaIntegration(this.applicationsFunction), cognitoAuthMethodOptions);
+
+    // GET /api/v1/jobs/{id}/skill-gap-analytics & GET /api/v1/jobs/{id}/talent-rediscovery
+    const skillGapResource = jobIdResource.addResource('skill-gap-analytics');
+    skillGapResource.addMethod('GET', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+
+    const rediscoveryResource = jobIdResource.addResource('talent-rediscovery');
+    rediscoveryResource.addMethod('GET', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
 
     // 4.5 Companies Resources & Endpoints
     const companiesResource = v1Resource.addResource('companies');
@@ -285,6 +352,25 @@ export class ComputeAndApiStack extends cdk.Stack {
 
     const cvUrlResource = appIdResource.addResource('cv-url');
     cvUrlResource.addMethod('GET', new apigateway.LambdaIntegration(this.applicationsFunction), cognitoAuthMethodOptions);
+
+    // Phase 3 AI Review & Rescore routes on /api/v1/applications/{id}/...
+    const aiReportResource = appIdResource.addResource('ai-report');
+    aiReportResource.addMethod('GET', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+
+    const reviewsResource = appIdResource.addResource('reviews');
+    reviewsResource.addMethod('GET', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+    reviewsResource.addMethod('POST', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+
+    const rescoreResource = appIdResource.addResource('rescore');
+    rescoreResource.addMethod('POST', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+
+    // Talent Pool routes: GET/POST /api/v1/talent-pool, DELETE /api/v1/talent-pool/{candidateId}
+    const talentPoolResource = v1Resource.addResource('talent-pool');
+    talentPoolResource.addMethod('GET', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+    talentPoolResource.addMethod('POST', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+
+    const talentPoolCandidateResource = talentPoolResource.addResource('{candidateId}');
+    talentPoolCandidateResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
 
     // 4.7 Users & Profiles Resources & Endpoints
     const usersResource = v1Resource.addResource('users');

@@ -1,6 +1,29 @@
-import { HealthStatus, UserProfile, ApiResponse } from '../types';
+import {
+  HealthStatus,
+  UserProfile,
+  ApiResponse,
+  AIEvaluation,
+  EvalVersion,
+  ApplicationReview,
+  AuditTrailItem,
+  SkillGapSummary,
+  TalentPoolItem,
+  RediscoveryCandidate
+} from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 class ApiService {
   private token: string | null = null;
@@ -43,7 +66,9 @@ class ApiService {
 
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({}));
-      throw new Error(errorBody.message || `API Error: ${response.status} ${response.statusText}`);
+      const msg = errorBody?.error?.message || errorBody?.message || `API Error: ${response.status} ${response.statusText}`;
+      const code = errorBody?.error?.code;
+      throw new ApiError(msg, response.status, code);
     }
 
     return response.json() as Promise<T>;
@@ -203,6 +228,7 @@ class ApiService {
     candidateEmail?: string;
     candidatePhone?: string;
     consentAi: boolean;
+    consentTalentPool?: boolean;
     cvName?: string;
     status?: string;
     statusMessage?: string;
@@ -310,6 +336,105 @@ class ApiService {
     const res = await this.request<ApiResponse<any>>(`/api/v1/users/me/cvs/${cvId}`, {
       method: 'DELETE'
     });
+    return res.data;
+  }
+
+  // --- Phase 3 AI Review, Rescore & Talent Pool APIs ---
+
+  public async getAiReport(applicationId: string): Promise<{
+    applicationId: string;
+    aiStatus: string;
+    aiScore: number;
+    matchLevel: string;
+    scoredBy?: 'AI' | 'HUMAN';
+    manualReviewReason?: string;
+    failureReason?: string;
+    evaluatedAt?: string;
+    aiEvaluation: AIEvaluation | null;
+    versions: EvalVersion[];
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/applications/${applicationId}/ai-report`);
+    return res.data;
+  }
+
+  public async getReviews(applicationId: string): Promise<{
+    applicationId: string;
+    reviews: ApplicationReview[];
+    auditTrail: AuditTrailItem[];
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/applications/${applicationId}/reviews`);
+    return res.data;
+  }
+
+  public async submitReview(
+    applicationId: string,
+    payload: {
+      rating: number;
+      comment: string;
+      decision: string;
+      manualScores?: {
+        technicalSkills: number;
+        workExperience: number;
+        educationCertifications: number;
+        softSkillsPresentation: number;
+        technicalAnalysis?: string;
+        experienceAnalysis?: string;
+        educationAnalysis?: string;
+        softSkillsAnalysis?: string;
+      };
+    }
+  ): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/applications/${applicationId}/reviews`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async rescore(applicationId: string): Promise<{
+    applicationId: string;
+    aiStatus: string;
+    remainingRescoresThisHour: number;
+    message: string;
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/applications/${applicationId}/rescore`, {
+      method: 'POST'
+    });
+    return res.data;
+  }
+
+  public async getSkillGapAnalytics(jobId: string): Promise<SkillGapSummary> {
+    const res = await this.request<ApiResponse<SkillGapSummary>>(`/api/v1/jobs/${jobId}/skill-gap-analytics`);
+    return res.data!;
+  }
+
+  public async getTalentPool(companyId?: string): Promise<TalentPoolItem[]> {
+    const qs = companyId ? `?companyId=${encodeURIComponent(companyId)}` : '';
+    const res = await this.request<ApiResponse<TalentPoolItem[]>>(`/api/v1/talent-pool${qs}`);
+    return res.data || [];
+  }
+
+  public async addToTalentPool(applicationId: string, tags: string[] = []): Promise<any> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/talent-pool', {
+      method: 'POST',
+      body: JSON.stringify({ applicationId, tags })
+    });
+    return res.data;
+  }
+
+  public async removeFromTalentPool(candidateId: string, companyId?: string): Promise<any> {
+    const qs = companyId ? `?companyId=${encodeURIComponent(companyId)}` : '';
+    const res = await this.request<ApiResponse<any>>(`/api/v1/talent-pool/${candidateId}${qs}`, {
+      method: 'DELETE'
+    });
+    return res.data;
+  }
+
+  public async getTalentRediscovery(jobId: string): Promise<{
+    jobId: string;
+    recommendations: RediscoveryCandidate[];
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}/talent-rediscovery`);
     return res.data;
   }
 }

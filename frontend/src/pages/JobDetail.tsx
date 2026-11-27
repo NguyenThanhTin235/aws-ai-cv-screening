@@ -64,6 +64,7 @@ export const JobDetail: React.FC = () => {
   const [applySuccess, setApplySuccess] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [consentAi, setConsentAi] = useState(true);
+  const [consentTalentPool, setConsentTalentPool] = useState(true);
   const [cvOption, setCvOption] = useState<'profile' | 'upload'>('upload');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [cvError, setCvError] = useState<string | null>(null);
@@ -208,20 +209,18 @@ export const JobDetail: React.FC = () => {
       return;
     }
 
-    if (cvOption === 'upload') {
-      if (!uploadedFile) {
-        setCvError('Vui lòng tải lên file CV của bạn định dạng PDF (Tối đa 5MB).');
-        return;
-      }
-      const err = validateCvFile(uploadedFile);
-      if (err) {
-        setCvError(err);
-        return;
-      }
-      if (!uploadedFile.name.toLowerCase().endsWith('.pdf')) {
-        setCvError('Theo quy định BR-DOC-01, hệ thống chỉ chấp nhận tệp định dạng PDF (.pdf).');
-        return;
-      }
+    if (!uploadedFile) {
+      setCvError('Vui lòng tải lên tệp CV định dạng PDF (tối đa 5MB) để hệ thống AI có thể xử lý.');
+      return;
+    }
+    const err = validateCvFile(uploadedFile);
+    if (err) {
+      setCvError(err);
+      return;
+    }
+    if (!uploadedFile.name.toLowerCase().endsWith('.pdf')) {
+      setCvError('Theo quy định BR-DOC-01, hệ thống chỉ chấp nhận tệp định dạng PDF (.pdf).');
+      return;
     }
 
     // Anti-duplicate check before submission (Client & Offline Guard)
@@ -244,35 +243,26 @@ export const JobDetail: React.FC = () => {
     const formattedDate = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
 
     try {
-      // Step 2 & 3: Try API Upload & Submit
-      let docId = `doc_${Date.now()}`;
-      let s3Key = `quarantine/${job.companyId}/${job.id}/${docId}.pdf`;
+      // Step 2: Request Presigned PUT URL and upload PDF directly to S3 Quarantine
+      const presigned = await api.requestUploadUrl({
+        jobId: job.id,
+        fileName: uploadedFile.name,
+        fileType: 'PDF',
+        fileSize: uploadedFile.size
+      });
+      await api.uploadFileToS3(presigned.uploadUrl, uploadedFile);
 
-      if (uploadedFile) {
-        try {
-          const presigned = await api.requestUploadUrl({
-            jobId: job.id,
-            fileName: uploadedFile.name,
-            fileType: 'PDF',
-            fileSize: uploadedFile.size
-          });
-          docId = presigned.documentId;
-          s3Key = presigned.s3Key;
-          await api.uploadFileToS3(presigned.uploadUrl, uploadedFile);
-        } catch (apiErr) {
-          console.warn('Direct S3 upload via API skipped or simulated:', apiErr);
-        }
-      }
-
+      // Step 3: Submit application metadata
       const createdApp = await api.submitApplication({
         jobId: job.id,
-        documentId: docId,
-        s3Key,
+        documentId: presigned.documentId,
+        s3Key: presigned.s3Key,
         candidateName: user?.fullName,
         candidateEmail: user?.email,
         candidatePhone: user?.phone,
         consentAi: true,
-        cvName: uploadedFile?.name || 'CV_Ung_Tuyen.pdf',
+        consentTalentPool,
+        cvName: uploadedFile.name,
         status: 'Tiếp nhận',
         statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
         statusDate: formattedDate
@@ -280,7 +270,7 @@ export const JobDetail: React.FC = () => {
 
       const appId = createdApp?.applicationId || `app_${Date.now()}`;
 
-      // Save local copy to localStorage for client caching synced with DynamoDB
+      // Sync local cache with DynamoDB
       const localApps = JSON.parse(localStorage.getItem('candidate_applications') || '[]');
       localApps.unshift({
         id: appId,
@@ -291,9 +281,10 @@ export const JobDetail: React.FC = () => {
         status: 'Tiếp nhận',
         statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
         statusDate: formattedDate,
-        cvName: uploadedFile?.name || 'CV_Ung_Tuyen.pdf',
+        cvName: uploadedFile.name,
         score: 0,
-        matchLevel: 'Tiếp nhận',
+        matchLevel: 'PENDING',
+        aiStatus: 'PENDING',
         badgeColor: '#0284c7',
         badgeBg: '#e0f2fe'
       });
@@ -310,43 +301,7 @@ export const JobDetail: React.FC = () => {
         setIsApplied(true);
         setCvError('Bạn đã có hồ sơ đang xử lý cho vị trí này. Vui lòng rút đơn hiện tại trên Candidate Portal nếu muốn nộp lại hồ sơ mới.');
       } else {
-        // Fallback save locally for preview with duplicate check
-        const localApps = JSON.parse(localStorage.getItem('candidate_applications') || '[]');
-        const duplicateInLocal = localApps.some(
-          (a: any) =>
-            (a.jobId === job.id || a.jobTitle === job.title) &&
-            a.status !== 'Đã rút đơn' &&
-            a.status !== 'WITHDRAWN'
-        );
-        if (duplicateInLocal) {
-          setIsApplied(true);
-          setCvError('Bạn đã có hồ sơ đang xử lý cho vị trí này. Vui lòng rút đơn hiện tại trên Candidate Portal nếu muốn nộp lại hồ sơ mới.');
-          return;
-        }
-
-        localApps.unshift({
-          id: `app_${Date.now()}`,
-          jobId: job.id,
-          jobTitle: job.title,
-          companyName: job.companyName,
-          appliedAt: formattedDate,
-          status: 'Tiếp nhận',
-          statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
-          statusDate: formattedDate,
-          cvName: uploadedFile?.name || 'CV_Ung_Tuyen.pdf',
-          score: 88,
-          matchLevel: 'Tiếp nhận',
-          badgeColor: '#2563eb',
-          badgeBg: '#eff6ff'
-        });
-        localStorage.setItem('candidate_applications', JSON.stringify(localApps));
-
-        setIsApplied(true);
-        setApplySuccess(true);
-        setTimeout(() => {
-          setIsApplyModalOpen(false);
-          setApplySuccess(false);
-        }, 1500);
+        setCvError(err?.message || 'Không thể tải CV lên hoặc nộp hồ sơ. Vui lòng thử lại.');
       }
     } finally {
       setIsSubmitting(false);
@@ -764,7 +719,7 @@ export const JobDetail: React.FC = () => {
                           Tải lên CV mới từ máy tính
                         </div>
                         <div style={{ fontSize: '12px', color: '#6b7280' }}>
-                          Chấp nhận PDF, DOCX, DOC (Tối đa 5MB)
+                          Chấp nhận định dạng PDF (Tối đa 5MB)
                         </div>
                       </div>
                     </label>
@@ -786,7 +741,7 @@ export const JobDetail: React.FC = () => {
                     >
                       <input
                         type="file"
-                        accept=".pdf,.doc,.docx"
+                        accept=".pdf"
                         onChange={handleFileChange}
                         style={{
                           position: 'absolute',
@@ -810,7 +765,7 @@ export const JobDetail: React.FC = () => {
                               Nhấp để chọn file hoặc kéo thả file vào đây
                             </div>
                             <div style={{ fontSize: '11.5px', color: '#6b7280', marginTop: '2px' }}>
-                              Định dạng .pdf, .docx, .doc (Tối đa 5MB)
+                              Định dạng .pdf (Tối đa 5MB)
                             </div>
                           </>
                         )}
@@ -848,6 +803,15 @@ export const JobDetail: React.FC = () => {
                       style={{ marginTop: '2px', accentColor: 'var(--color-primary-container)' }}
                     />
                     <span>Tôi đồng ý ủy quyền xử lý hồ sơ tự động qua quy trình AI Screening và kiểm tra mã độc cách ly S3 Quarantine.</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', marginTop: '8px', fontSize: '12px', color: '#374151', fontWeight: '400' }}>
+                    <input
+                      type="checkbox"
+                      checked={consentTalentPool}
+                      onChange={(e) => setConsentTalentPool(e.target.checked)}
+                      style={{ marginTop: '2px', accentColor: 'var(--color-primary-container)' }}
+                    />
+                    <span>Tôi đồng ý cho phép lưu hồ sơ vào Kho tài năng doanh nghiệp để nhận gợi ý việc làm phù hợp (Không bắt buộc).</span>
                   </label>
                 </div>
 

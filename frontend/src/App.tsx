@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import './styles/tokens.css';
 import { AuthProvider } from './context/AuthContext';
+import { RealtimeProvider } from './context/RealtimeContext';
 import { Navbar } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
 import { ProtectedRoute } from './components/common/ProtectedRoute';
@@ -49,7 +50,8 @@ const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 export const App: React.FC = () => {
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <RealtimeProvider>
+        <BrowserRouter>
         <ScrollToTop />
         <LayoutWrapper>
           <Routes>
@@ -104,6 +106,7 @@ export const App: React.FC = () => {
           </Routes>
         </LayoutWrapper>
       </BrowserRouter>
+      </RealtimeProvider>
     </AuthProvider>
   );
 };

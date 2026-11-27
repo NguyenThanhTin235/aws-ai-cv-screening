@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useRealtime } from '../context/RealtimeContext';
 import { ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { api } from '../services/api';
+import type { AIEvaluation, AiStatus } from '../types';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import '../styles/candidate-dashboard.css';
 
@@ -108,6 +110,7 @@ interface CandidateApp {
   appliedAt: string;
   status: string;
   score: number;
+  aiStatus?: AiStatus;
   matchLevel: string;
   badgeColor: string;
   badgeBg: string;
@@ -297,11 +300,47 @@ export const CandidateDashboard: React.FC = () => {
   const visibleApplications = filteredApplications.slice(0, appliedJobsLimit);
 
   // Sync Applications with API
+  const { subscribe } = useRealtime();
+  const [aiReportModal, setAiReportModal] = useState<{
+    appId: string;
+    jobTitle: string;
+    loading: boolean;
+    error: string | null;
+    evaluation: AIEvaluation | null;
+    aiScore: number;
+  } | null>(null);
+
+  const openAiReport = async (app: CandidateApp) => {
+    setAiReportModal({
+      appId: app.id,
+      jobTitle: app.jobTitle,
+      loading: true,
+      error: null,
+      evaluation: null,
+      aiScore: app.score
+    });
+    try {
+      const report = await api.getAiReport(app.id);
+      setAiReportModal({
+        appId: app.id,
+        jobTitle: app.jobTitle,
+        loading: false,
+        error: null,
+        evaluation: report.aiEvaluation,
+        aiScore: report.aiScore
+      });
+    } catch (err: any) {
+      setAiReportModal((prev) =>
+        prev ? { ...prev, loading: false, error: err?.message || 'Không thể tải báo cáo AI.' } : null
+      );
+    }
+  };
+
   useEffect(() => {
     let isMounted = true;
     api.getMyApplications()
       .then((items) => {
-        if (isMounted && Array.isArray(items) && items.length > 0) {
+        if (isMounted && Array.isArray(items)) {
           const mapped: CandidateApp[] = items.map((item) => {
             const normStatus = normalizeStatus(item.status);
             const cfg = APPLICATION_STATUS_CONFIG[normStatus] || APPLICATION_STATUS_CONFIG['Tiếp nhận'];
@@ -313,12 +352,13 @@ export const CandidateDashboard: React.FC = () => {
               appliedAt: item.submittedAt ? item.submittedAt.split('T')[0] : '10/11/2026',
               status: normStatus,
               score: item.aiScore || 0,
+              aiStatus: item.aiStatus || 'PENDING',
               matchLevel: item.matchLevel || normStatus,
               badgeColor: cfg.color,
               badgeBg: cfg.badgeBg,
               statusMessage: item.statusMessage || cfg.message,
               statusDate: item.statusDate || (item.submittedAt ? item.submittedAt.split('T')[0] : '10/11/2026'),
-              cvName: item.cvName || 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf'
+              cvName: item.cvName || 'CV_Ung_Tuyen.pdf'
             };
           });
           setApplications(mapped);
@@ -331,6 +371,23 @@ export const CandidateDashboard: React.FC = () => {
       isMounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    return subscribe((ev) => {
+      setApplications((prev) =>
+        prev.map((a) =>
+          a.id === ev.applicationId
+            ? {
+                ...a,
+                aiStatus: ev.aiStatus,
+                score: typeof ev.aiScore === 'number' ? ev.aiScore : a.score,
+                matchLevel: ev.matchLevel || a.matchLevel
+              }
+            : a
+        )
+      );
+    });
+  }, [subscribe]);
 
   // 2. Saved Jobs State
   const [savedJobIds, setSavedJobIds] = useState<string[]>(() => {
@@ -789,12 +846,27 @@ export const CandidateDashboard: React.FC = () => {
                             <div className="cd-applied-meta">
                               <span>Ứng tuyển: {app.appliedAt}</span>
                               <span>|</span>
+                              <span>
+                                AI:{' '}
+                                {app.aiStatus === 'EXTRACTING'
+                                  ? 'Đang đọc CV'
+                                  : app.aiStatus === 'SCORING'
+                                  ? 'Đang chấm điểm'
+                                  : app.aiStatus === 'COMPLETED'
+                                  ? `${app.score}/100`
+                                  : app.aiStatus === 'NEEDS_MANUAL_REVIEW'
+                                  ? 'Đang review thủ công'
+                                  : app.aiStatus === 'FAILED'
+                                  ? 'Lỗi xử lý'
+                                  : 'Chờ quét bảo mật'}
+                              </span>
+                              <span>|</span>
                               <button
                                 type="button"
                                 className="cd-applied-cv-link"
                                 onClick={() =>
                                   triggerAlert(
-                                    `Xem tệp: ${app.cvName || 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf'}`
+                                    `Xem tệp: ${app.cvName || 'CV_Ung_Tuyen.pdf'}`
                                   )
                                 }
                               >
@@ -817,6 +889,15 @@ export const CandidateDashboard: React.FC = () => {
                               </div>
 
                               <div className="cd-applied-actions">
+                                {app.aiStatus === 'COMPLETED' && (
+                                  <button
+                                    type="button"
+                                    className="cd-btn-secondary"
+                                    onClick={() => openAiReport(app)}
+                                  >
+                                    Báo cáo AI & Skill Gap
+                                  </button>
+                                )}
                                 {app.status !== 'Đã rút đơn' && (
                                   <button
                                     type="button"
@@ -862,6 +943,70 @@ export const CandidateDashboard: React.FC = () => {
                   )}
                 </>
               )}
+
+              {aiReportModal && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(15, 23, 42, 0.5)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: 1000,
+                  padding: '16px'
+                }}
+              >
+                <div
+                  style={{
+                    background: '#ffffff',
+                    borderRadius: '12px',
+                    maxWidth: '640px',
+                    width: '100%',
+                    maxHeight: '85vh',
+                    overflowY: 'auto',
+                    padding: '24px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                    <h3 style={{ margin: 0 }}>Báo cáo AI & Gợi ý kỹ năng: {aiReportModal.jobTitle}</h3>
+                    <button
+                      type="button"
+                      className="cd-btn-secondary"
+                      onClick={() => setAiReportModal(null)}
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                  {aiReportModal.loading && <p>Đang tải báo cáo đánh giá AI...</p>}
+                  {!aiReportModal.loading && aiReportModal.error && (
+                    <p style={{ color: 'var(--negative)' }}>{aiReportModal.error}</p>
+                  )}
+                  {!aiReportModal.loading && !aiReportModal.error && aiReportModal.evaluation && (
+                    <div>
+                      <p>
+                        <strong>Tổng điểm: {aiReportModal.aiScore}/100</strong> ({aiReportModal.evaluation.matchLevel})
+                      </p>
+                      <p>{aiReportModal.evaluation.executiveSummary}</p>
+                      <h4>Điểm mạnh</h4>
+                      <ul>
+                        {aiReportModal.evaluation.keyStrengths.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ul>
+                      <h4>Gợi ý cải thiện kỹ năng (Skill Gap)</h4>
+                      <ul>
+                        {aiReportModal.evaluation.areasForImprovement.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
             </section>
           )}
 

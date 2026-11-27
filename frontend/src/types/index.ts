@@ -68,6 +68,111 @@ export interface UploadUrlResponse {
   expiresInSeconds: number;
 }
 
+export type AiStatus =
+  | 'PENDING'
+  | 'EXTRACTING'
+  | 'SCORING'
+  | 'COMPLETED'
+  | 'NEEDS_MANUAL_REVIEW'
+  | 'FAILED';
+
+export type MatchLevel = 'STRONG_MATCH' | 'POTENTIAL_MATCH' | 'NOT_MATCH' | 'PENDING';
+
+export interface CriterionScore {
+  score: number;
+  maxScore: number;
+  analysis: string;
+}
+
+export interface AIEvaluation {
+  totalScore: number;
+  matchLevel: MatchLevel;
+  criteriaScores: {
+    technicalSkills: CriterionScore;
+    workExperience: CriterionScore;
+    educationCertifications: CriterionScore;
+    softSkillsPresentation: CriterionScore;
+  };
+  keyStrengths: string[];
+  areasForImprovement: string[];
+  executiveSummary: string;
+  suggestedInterviewQuestions?: string[];
+}
+
+export interface EvalVersion {
+  SK: string;
+  version: number;
+  totalScore: number;
+  matchLevel: MatchLevel;
+  modelUsed: string;
+  scoredBy: 'AI' | 'HUMAN';
+  evaluatedAt: string;
+  evaluation: AIEvaluation;
+}
+
+export interface ApplicationReview {
+  SK: string;
+  reviewerId: string;
+  reviewerName: string;
+  rating: number;
+  comment: string;
+  decision: string;
+  updatedAt: string;
+}
+
+export interface AuditTrailItem {
+  SK: string;
+  actorId: string;
+  actorRole: string;
+  action: string;
+  details?: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface SkillGapSummary {
+  jobId: string;
+  totalCompleted: number;
+  averageCriteria: {
+    technicalSkills: number;
+    workExperience: number;
+    educationCertifications: number;
+    softSkillsPresentation: number;
+  };
+  topGaps: Array<{ gap: string; count: number; percentage: number }>;
+}
+
+export interface TalentPoolItem {
+  companyId: string;
+  candidateId: string;
+  candidateName: string;
+  candidateEmail?: string;
+  sourceApplicationId?: string;
+  pastRole?: string;
+  aiScore: number;
+  matchLevel: MatchLevel;
+  keyStrengths?: string[];
+  tags?: string[];
+  addedAt: string;
+}
+
+export interface RediscoveryCandidate {
+  candidateId: string;
+  candidateName: string;
+  rediscoveryMatchScore: number;
+  matchReason: string;
+  recommendedAction: string;
+}
+
+export interface WsApplicationStatusEvent {
+  type: 'APPLICATION_AI_STATUS';
+  applicationId: string;
+  jobId?: string;
+  aiStatus: AiStatus;
+  aiScore?: number;
+  matchLevel?: MatchLevel;
+  at: string;
+}
+
 export interface ApplicationItem {
   applicationId: string;
   jobId: string;
@@ -80,10 +185,18 @@ export interface ApplicationItem {
   candidatePhone?: string;
   documentId: string;
   s3Key: string;
-  status: 'SUBMITTED' | 'UNDER_REVIEW' | 'INVITED' | 'REJECTED' | 'WITHDRAWN';
-  aiStatus: 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'NEEDS_MANUAL_REVIEW';
+  cvName?: string;
+  status: string;
+  aiStatus: AiStatus;
   aiScore: number;
   matchLevel: string;
+  scoredBy?: 'AI' | 'HUMAN';
+  aiEvaluation?: AIEvaluation;
+  manualReviewReason?: string;
+  failureReason?: string;
+  reviewCount?: number;
+  avgRating?: number;
+  consentTalentPool?: boolean;
   submittedAt: string;
   updatedAt: string;
 }

@@ -220,6 +220,35 @@ export class StorageAndQueueStack extends cdk.Stack {
       removalPolicy: config.removalPolicy
     });
 
+    // Allow EventBridge (cross-stack GuardDuty rule) to send encrypted messages to cvQueue
+    this.cvQueue.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowEventBridgeSendMessage',
+        principals: [new iam.ServicePrincipal('events.amazonaws.com')],
+        actions: ['sqs:SendMessage'],
+        resources: [this.cvQueue.queueArn],
+        conditions: {
+          StringEquals: {
+            'aws:SourceAccount': cdk.Aws.ACCOUNT_ID
+          }
+        }
+      })
+    );
+
+    this.encryptionKey.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowEventBridgeUseKmsForSqs',
+        principals: [new iam.ServicePrincipal('events.amazonaws.com')],
+        actions: ['kms:GenerateDataKey*', 'kms:Decrypt'],
+        resources: ['*'],
+        conditions: {
+          StringEquals: {
+            'aws:SourceAccount': cdk.Aws.ACCOUNT_ID
+          }
+        }
+      })
+    );
+
     // 5. AWS Secrets Manager - App Secrets Template
     this.appSecret = new secretsmanager.Secret(this, 'AppSecret', {
       secretName: `cv-portal/${config.stage}/app-secrets`,
@@ -229,7 +258,7 @@ export class StorageAndQueueStack extends cdk.Stack {
         secretStringTemplate: JSON.stringify({
           APP_NAME: 'AI CV Screening Portal',
           STAGE: config.stage,
-          BEDROCK_MODEL_ID: 'anthropic.claude-3-haiku-20240307-v1:0'
+          BEDROCK_MODEL_ID: 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
         }),
         generateStringKey: 'APP_SECRET_KEY'
       },

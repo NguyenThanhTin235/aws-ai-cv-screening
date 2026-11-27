@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import { getEnvironmentConfig } from '../config/environment';
 import { AuthAndEdgeStack } from '../lib/stacks/auth-and-edge-stack';
 import { StorageAndQueueStack } from '../lib/stacks/storage-and-queue-stack';
+import { AiPipelineStack } from '../lib/stacks/ai-pipeline-stack';
 import { ComputeAndApiStack } from '../lib/stacks/compute-and-api-stack';
 import { ObservabilityStack } from '../lib/stacks/observability-stack';
 
@@ -37,7 +38,26 @@ const storageAndQueueStack = new StorageAndQueueStack(
   }
 );
 
-// 3. Compute & API Stack (API Gateway REST, Cognito Authorizer, Health Lambda, CloudFront, WAF)
+// 3. AI Pipeline & WebSocket Stack (Step Functions, Textract, Bedrock, Pipes, WebSocket)
+const aiPipelineStack = new AiPipelineStack(
+  app,
+  `${config.projectName}-${config.stage}-ai-pipeline`,
+  {
+    env,
+    config,
+    userPool: authAndEdgeStack.userPool,
+    userPoolClient: authAndEdgeStack.userPoolClient,
+    mainTable: storageAndQueueStack.mainTable,
+    quarantineBucket: storageAndQueueStack.quarantineBucket,
+    cvQueue: storageAndQueueStack.cvQueue,
+    encryptionKey: storageAndQueueStack.encryptionKey,
+    description: `AI Pipeline & WebSocket Stack for ${config.projectName} (${config.stage})`
+  }
+);
+aiPipelineStack.addStackDependency(authAndEdgeStack);
+aiPipelineStack.addStackDependency(storageAndQueueStack);
+
+// 4. Compute & API Stack (API Gateway REST, Cognito Authorizer, Lambdas, CloudFront, WAF)
 const computeAndApiStack = new ComputeAndApiStack(
   app,
   `${config.projectName}-${config.stage}-compute-and-api`,
@@ -47,14 +67,18 @@ const computeAndApiStack = new ComputeAndApiStack(
     userPool: authAndEdgeStack.userPool,
     mainTable: storageAndQueueStack.mainTable,
     quarantineBucket: storageAndQueueStack.quarantineBucket,
+    cvQueue: storageAndQueueStack.cvQueue,
+    stateMachine: aiPipelineStack.stateMachine,
+    webSocketCallbackUrl: aiPipelineStack.webSocketStage.callbackUrl,
     webAclArn: authAndEdgeStack.webAclArn,
     description: `Compute & API Stack for ${config.projectName} (${config.stage})`
   }
 );
 computeAndApiStack.addStackDependency(authAndEdgeStack);
 computeAndApiStack.addStackDependency(storageAndQueueStack);
+computeAndApiStack.addStackDependency(aiPipelineStack);
 
-// 4. Observability Stack (CloudWatch Dashboard, Alarms)
+// 5. Observability Stack (CloudWatch Dashboard, Alarms)
 const observabilityStack = new ObservabilityStack(
   app,
   `${config.projectName}-${config.stage}-observability`,
@@ -65,11 +89,13 @@ const observabilityStack = new ObservabilityStack(
     healthFunction: computeAndApiStack.healthFunction,
     cvQueue: storageAndQueueStack.cvQueue,
     cvDlq: storageAndQueueStack.cvDlq,
+    stateMachine: aiPipelineStack.stateMachine,
     description: `Observability & Monitoring Stack for ${config.projectName} (${config.stage})`
   }
 );
 observabilityStack.addStackDependency(computeAndApiStack);
 observabilityStack.addStackDependency(storageAndQueueStack);
+observabilityStack.addStackDependency(aiPipelineStack);
 
 // Global Tagging
 const tags = {

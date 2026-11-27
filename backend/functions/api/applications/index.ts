@@ -1,5 +1,12 @@
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  GetObjectTaggingCommand
+} from '@aws-sdk/client-s3';
+import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   GetCommand,
@@ -20,8 +27,10 @@ import {
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const QUARANTINE_BUCKET = process.env.QUARANTINE_BUCKET || 'cv-portal-dev-quarantine-145443242997';
+const CV_QUEUE_URL = process.env.CV_QUEUE_URL || '';
 
 const s3Client = new S3Client({ region });
+const sqsClient = new SQSClient({ region });
 
 export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
   const method = event.httpMethod || 'GET';
@@ -123,6 +132,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         candidateEmail,
         candidatePhone,
         consentAi,
+        consentTalentPool,
         cvName,
         status: initialStatus,
         statusMessage,
@@ -154,6 +164,31 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       const job = jobRes.Item;
+      const expectedS3Key = `quarantine/${job.companyId || 'general'}/${jobId}/${documentId}.pdf`;
+      if (s3Key !== expectedS3Key) {
+        return errorResponse(
+          'BAD_REQUEST',
+          'Đường dẫn tệp CV (s3Key) không khớp với khóa do hệ thống cấp.',
+          400
+        );
+      }
+
+      let headVersionId: string | undefined;
+      try {
+        const headRes = await s3Client.send(
+          new HeadObjectCommand({
+            Bucket: QUARANTINE_BUCKET,
+            Key: s3Key
+          })
+        );
+        headVersionId = headRes.VersionId;
+      } catch {
+        return errorResponse(
+          'BAD_REQUEST',
+          'Tệp CV chưa được tải lên S3 Quarantine. Vui lòng thử tải lên lại.',
+          400
+        );
+      }
       const now = new Date().toISOString();
       const applicationId = `app_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
       const targetStatus = initialStatus || 'SUBMITTED';
@@ -197,6 +232,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
                     aiStatus: 'PENDING',
                     aiScore: 0,
                     matchLevel: 'PENDING',
+                    consentTalentPool: Boolean(consentTalentPool),
                     submittedAt: now,
                     updatedAt: now
                   }
@@ -230,6 +266,24 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
                     grantedAt: now
                   }
                 }
+              },
+              // 4. Document Pointer for GuardDuty -> Step Functions lookup
+              {
+                Put: {
+                  TableName: TABLE_NAME,
+                  Item: {
+                    PK: `DOC#${documentId}`,
+                    SK: 'METADATA',
+                    entityType: 'DOC_POINTER',
+                    documentId,
+                    applicationId,
+                    jobId,
+                    companyId: job.companyId,
+                    s3Key,
+                    createdAt: now
+                  },
+                  ConditionExpression: 'attribute_not_exists(PK)'
+                }
               }
             ]
           })
@@ -244,6 +298,43 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
           );
         }
         throw err;
+      }
+
+      // Fallback if GuardDuty finished scanning before candidate clicked Submit (>65s)
+      if (CV_QUEUE_URL) {
+        try {
+          const tagRes = await s3Client.send(
+            new GetObjectTaggingCommand({
+              Bucket: QUARANTINE_BUCKET,
+              Key: s3Key
+            })
+          );
+          const isClean = (tagRes.TagSet || []).some(
+            (t) => t.Key === 'GuardDutyMalwareScanStatus' && t.Value === 'NO_THREATS_FOUND'
+          );
+          if (isClean) {
+            await sqsClient.send(
+              new SendMessageCommand({
+                QueueUrl: CV_QUEUE_URL,
+                MessageBody: JSON.stringify({
+                  detail: {
+                    scanStatus: 'COMPLETED',
+                    s3ObjectDetails: {
+                      bucketName: QUARANTINE_BUCKET,
+                      objectKey: s3Key,
+                      versionId: headVersionId || 'v1'
+                    },
+                    scanResultDetails: {
+                      scanResultStatus: 'NO_THREATS_FOUND'
+                    }
+                  }
+                })
+              })
+            );
+          }
+        } catch (fallbackErr) {
+          console.warn('[GuardDuty Tag Fallback Warning]:', fallbackErr);
+        }
       }
 
       return successResponse(

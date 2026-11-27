@@ -4,6 +4,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import { EnvironmentConfig } from '../../config/environment';
 
 export interface ObservabilityStackProps extends cdk.StackProps {
@@ -12,17 +13,19 @@ export interface ObservabilityStackProps extends cdk.StackProps {
   healthFunction: lambda.IFunction;
   cvQueue: sqs.IQueue;
   cvDlq: sqs.IQueue;
+  stateMachine?: sfn.IStateMachine;
 }
 
 export class ObservabilityStack extends cdk.Stack {
   public readonly dashboard: cloudwatch.Dashboard;
   public readonly dlqAlarm: cloudwatch.Alarm;
   public readonly api5xxAlarm: cloudwatch.Alarm;
+  public readonly sfnFailedAlarm?: cloudwatch.Alarm;
 
   constructor(scope: Construct, id: string, props: ObservabilityStackProps) {
     super(scope, id, props);
 
-    const { config, restApi, healthFunction, cvQueue, cvDlq } = props;
+    const { config, restApi, healthFunction, cvQueue, cvDlq, stateMachine } = props;
 
     // 1. CloudWatch Dashboard
     this.dashboard = new cloudwatch.Dashboard(this, 'SystemDashboard', {
@@ -115,6 +118,48 @@ export class ObservabilityStack extends cdk.Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
     });
+
+    if (stateMachine) {
+      const sfnFailed = stateMachine.metricFailed({
+        statistic: 'Sum',
+        period: cdk.Duration.minutes(1)
+      });
+      const sfnDurationP90 = stateMachine.metricTime({
+        statistic: 'p90',
+        period: cdk.Duration.minutes(5)
+      });
+      const manualReviewMetric = new cloudwatch.Metric({
+        namespace: 'CvPortal/AiPipeline',
+        metricName: 'NeedsManualReviewCount',
+        dimensionsMap: { Stage: config.stage },
+        statistic: 'Sum',
+        period: cdk.Duration.minutes(5)
+      });
+
+      this.dashboard.addWidgets(
+        new cloudwatch.GraphWidget({
+          title: 'AI Pipeline Step Functions (Failures & Manual Review)',
+          left: [sfnFailed],
+          right: [manualReviewMetric],
+          width: 12
+        }),
+        new cloudwatch.GraphWidget({
+          title: 'AI Pipeline Execution Time (p90 ms)',
+          left: [sfnDurationP90],
+          width: 12
+        })
+      );
+
+      this.sfnFailedAlarm = new cloudwatch.Alarm(this, 'SfnExecutionsFailedAlarm', {
+        alarmName: `${config.projectName}-${config.stage}-sfn-executions-failed`,
+        alarmDescription: 'Alert when any AI Screening Step Functions execution fails',
+        metric: sfnFailed,
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
+      });
+    }
 
     // Stack Outputs
     new cdk.CfnOutput(this, 'DashboardNameOutput', {
