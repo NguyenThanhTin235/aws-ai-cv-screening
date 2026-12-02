@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import '../../styles/navbar.css';
 import { useAuth } from '../../context/AuthContext';
+import { useRealtime } from '../../context/RealtimeContext';
 import { UserRole } from '../../types';
 import {
   BrainIcon,
@@ -24,6 +25,7 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
   const { user, role, isAuthenticated, logout } = useAuth();
+  const { subscribe } = useRealtime();
   const navigate = useNavigate();
   const location = useLocation();
   const isAuthPage =
@@ -32,10 +34,27 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
     location.pathname === '/verify-otp' ||
     hideAuthButtons;
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; at: string; read: boolean }>>([]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isJobMenuOpen, setIsJobMenuOpen] = useState(true);
   const [isCvMenuOpen, setIsCvMenuOpen] = useState(true);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return subscribe((ev) => {
+      const scoreText = typeof ev.aiScore === 'number' ? ` (${ev.aiScore}/100)` : '';
+      const entry = {
+        id: `${ev.applicationId}-${ev.at}`,
+        text: `Hồ sơ ${ev.applicationId}: ${ev.aiStatus}${scoreText}`,
+        at: ev.at,
+        read: false
+      };
+      setNotifications((prev) => [entry, ...prev].slice(0, 10));
+    });
+  }, [subscribe]);
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
   const numericId = React.useMemo(() => {
     if (!user) return '10729635';
@@ -208,38 +227,98 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
           ) : isAuthenticated && user ? (
             /* Logged-in state */
             <>
-              {/* Notifications Button */}
-              <button
-                type="button"
-                title="Thông báo hệ thống"
-                style={{
-                  position: 'relative',
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: 'transparent',
-                  color: 'var(--color-on-surface-variant)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  transition: 'background-color 0.15s ease'
-                }}
-              >
-                <BellIcon size={18} />
-                <span
+              {/* Notifications Button & Dropdown */}
+              <div style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  title="Thông báo hệ thống"
+                  onClick={() => setIsNotifOpen((prev) => !prev)}
                   style={{
-                    position: 'absolute',
-                    top: '8px',
-                    right: '8px',
-                    width: '7px',
-                    height: '7px',
-                    borderRadius: '50%',
-                    backgroundColor: 'var(--color-error)'
+                    position: 'relative',
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: 'var(--color-on-surface-variant)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    transition: 'background-color 0.15s ease'
                   }}
-                />
-              </button>
+                >
+                  <BellIcon size={18} />
+                  {unreadCount > 0 && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: '8px',
+                        right: '8px',
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '50%',
+                        backgroundColor: 'var(--color-error)'
+                      }}
+                    />
+                  )}
+                </button>
+
+                {isNotifOpen && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      right: 0,
+                      top: '44px',
+                      width: '300px',
+                      backgroundColor: '#ffffff',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                      boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
+                      padding: '12px',
+                      zIndex: 100
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <strong style={{ fontSize: '13px' }}>Thông báo Real-time</strong>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}
+                          style={{ background: 'none', border: 'none', color: '#095744', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                        >
+                          Đánh dấu đã đọc
+                        </button>
+                      )}
+                    </div>
+                    {notifications.length === 0 ? (
+                      <div style={{ fontSize: '12.5px', color: '#64748b', padding: '8px 0' }}>
+                        Chưa có thông báo mới.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '220px', overflowY: 'auto' }}>
+                        {notifications.map((n) => (
+                          <div
+                            key={n.id}
+                            style={{
+                              fontSize: '12px',
+                              padding: '6px 8px',
+                              borderRadius: '6px',
+                              backgroundColor: n.read ? '#f8fafc' : '#ecfdf5',
+                              color: '#0f172a'
+                            }}
+                          >
+                            <div>{n.text}</div>
+                            <div style={{ fontSize: '11px', color: '#64748b' }}>
+                              {new Date(n.at).toLocaleTimeString('vi-VN')}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* Role-specific Action CTA Button */}
               {role === 'recruiter' ? (

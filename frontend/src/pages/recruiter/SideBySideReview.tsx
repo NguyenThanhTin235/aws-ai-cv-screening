@@ -48,8 +48,9 @@ export const SideBySideReview: React.FC = () => {
   const [rescoring, setRescoring] = useState(false);
   const [remainingRescores, setRemainingRescores] = useState<number | null>(null);
 
-  // Talent pool
+  // Talent pool & HR Status decision
   const [savingPool, setSavingPool] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
   const loadAll = useCallback(async () => {
     if (!applicationId) return;
@@ -178,6 +179,36 @@ export const SideBySideReview: React.FC = () => {
     }
   };
 
+  const handleStatusDecision = async (targetStatus: 'INVITED' | 'REJECTED') => {
+    if (!applicationId) return;
+    setUpdatingStatus(true);
+    setActionMsg(null);
+    setActionErr(null);
+
+    const statusMessage =
+      targetStatus === 'INVITED'
+        ? 'Hồ sơ đã vượt qua vòng sơ loại. Nhà tuyển dụng mời bạn tham gia phỏng vấn.'
+        : 'Cảm ơn bạn đã ứng tuyển. Hồ sơ hiện chưa phù hợp với tiêu chí ưu tiên của vị trí này.';
+
+    try {
+      const res = await api.updateApplicationStatus(applicationId, {
+        status: targetStatus,
+        statusMessage
+      });
+      const emailNote = res.emailSent
+        ? 'và đã gửi email thông báo qua Amazon SES.'
+        : '(đã cập nhật trạng thái; email SES bỏ qua ở chế độ Sandbox nếu địa chỉ chưa xác thực).';
+      setActionMsg(
+        `Đã chuyển trạng thái hồ sơ sang ${targetStatus === 'INVITED' ? 'Mời phỏng vấn' : 'Từ chối'} ${emailNote}`
+      );
+      await loadAll();
+    } catch (err: any) {
+      setActionErr(err?.message || 'Không thể cập nhật trạng thái tuyển dụng.');
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="rc-page">
@@ -234,6 +265,22 @@ export const SideBySideReview: React.FC = () => {
             onClick={handleAddToPool}
           >
             {savingPool ? 'Đang lưu...' : 'Lưu vào Kho tài năng'}
+          </button>
+          <button
+            type="button"
+            className="rc-btn rc-btn-primary"
+            disabled={updatingStatus}
+            onClick={() => handleStatusDecision('INVITED')}
+          >
+            {updatingStatus ? 'Đang xử lý...' : 'Mời phỏng vấn'}
+          </button>
+          <button
+            type="button"
+            className="rc-btn rc-btn-danger"
+            disabled={updatingStatus}
+            onClick={() => handleStatusDecision('REJECTED')}
+          >
+            Từ chối hồ sơ
           </button>
         </div>
       </div>

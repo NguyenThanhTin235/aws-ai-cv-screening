@@ -31,6 +31,8 @@ export const TalentPoolAnalytics: React.FC = () => {
   const [rediscovery, setRediscovery] = useState<RediscoveryCandidate[]>([]);
   const [rediscovering, setRediscovering] = useState(false);
   const [rediscoverError, setRediscoverError] = useState<string | null>(null);
+  const [invitingId, setInvitingId] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
 
   const loadInitial = useCallback(async () => {
     setPoolLoading(true);
@@ -96,6 +98,27 @@ export const TalentPoolAnalytics: React.FC = () => {
       setRediscoverError(err?.message || 'Không thể quét gợi ý ứng viên từ Kho tài năng.');
     } finally {
       setRediscovering(false);
+    }
+  };
+
+  const handleInviteCandidate = async (candidateId: string, candidateName: string) => {
+    setInvitingId(candidateId);
+    setInviteNotice(null);
+    setPoolError(null);
+    try {
+      const res = await api.inviteFromTalentPool(candidateId, {
+        companyId: user?.companyId,
+        jobId: selectedJobId || undefined
+      });
+      setInviteNotice(
+        res.emailSent
+          ? `Đã gửi thư mời ứng tuyển qua Amazon SES tới ${candidateName}.`
+          : `Đã ghi nhận lời mời cho ${candidateName} (SES Sandbox chưa verify email người nhận).`
+      );
+    } catch (err: any) {
+      setPoolError(err?.message || 'Không thể gửi lời mời từ Kho tài năng.');
+    } finally {
+      setInvitingId(null);
     }
   };
 
@@ -209,6 +232,12 @@ export const TalentPoolAnalytics: React.FC = () => {
             </button>
           </div>
 
+          {inviteNotice && (
+            <div className="rc-state-box" style={{ marginBottom: '12px', borderColor: 'var(--positive)', color: 'var(--positive)' }}>
+              {inviteNotice}
+            </div>
+          )}
+
           {rediscoverError && (
             <div className="rc-state-box error" style={{ marginBottom: '12px' }}>
               {rediscoverError}
@@ -219,12 +248,22 @@ export const TalentPoolAnalytics: React.FC = () => {
             <div style={{ marginBottom: '16px', padding: '12px', background: 'var(--pill-positive-bg)', borderRadius: '8px' }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Top ứng viên AI gợi ý</h3>
               {rediscovery.map((rec) => (
-                <div key={rec.candidateId} className="rc-audit-item">
-                  <strong>{rec.candidateName}</strong> · Khớp {rec.rediscoveryMatchScore}/100
-                  <div style={{ fontSize: '0.85rem', marginTop: '4px' }}>{rec.matchReason}</div>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '2px' }}>
-                    Đề xuất: {rec.recommendedAction}
+                <div key={rec.candidateId} className="rc-audit-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                  <div>
+                    <strong>{rec.candidateName}</strong> · Khớp {rec.rediscoveryMatchScore}/100
+                    <div style={{ fontSize: '0.85rem', marginTop: '4px' }}>{rec.matchReason}</div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '2px' }}>
+                      Đề xuất: {rec.recommendedAction}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    className="rc-btn rc-btn-primary"
+                    disabled={invitingId === rec.candidateId}
+                    onClick={() => handleInviteCandidate(rec.candidateId, rec.candidateName)}
+                  >
+                    {invitingId === rec.candidateId ? 'Đang gửi...' : 'Mời ứng tuyển'}
+                  </button>
                 </div>
               ))}
             </div>
@@ -254,13 +293,23 @@ export const TalentPoolAnalytics: React.FC = () => {
                       Vị trí cũ: {item.pastRole || 'N/A'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="rc-btn rc-btn-danger"
-                    onClick={() => handleRemove(item.candidateId)}
-                  >
-                    Xóa
-                  </button>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      className="rc-btn rc-btn-primary"
+                      disabled={invitingId === item.candidateId}
+                      onClick={() => handleInviteCandidate(item.candidateId, item.candidateName)}
+                    >
+                      {invitingId === item.candidateId ? 'Đang gửi...' : 'Mời ứng tuyển'}
+                    </button>
+                    <button
+                      type="button"
+                      className="rc-btn rc-btn-danger"
+                      onClick={() => handleRemove(item.candidateId)}
+                    >
+                      Xóa
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

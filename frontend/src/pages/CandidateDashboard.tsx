@@ -211,83 +211,7 @@ export const CandidateDashboard: React.FC = () => {
     } catch {
       // ignore
     }
-    return [
-      {
-        id: 'app_01J9XAK4M6P8Q0R2T4V6W8Y001',
-        jobId: ALL_JOBS[0]?.id || 'job_01',
-        jobTitle: 'Thực Tập Sinh IT Ứng Dụng & Hệ Thống',
-        companyName: 'CÔNG TY TNHH OQR',
-        appliedAt: '22-08-2026 19:45',
-        status: 'Đã xem',
-        score: 85,
-        matchLevel: 'Phù hợp',
-        badgeColor: APPLICATION_STATUS_CONFIG['Đã xem'].color,
-        badgeBg: APPLICATION_STATUS_CONFIG['Đã xem'].badgeBg,
-        cvName: 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf',
-        statusMessage: APPLICATION_STATUS_CONFIG['Đã xem'].message,
-        statusDate: '29-08-2026'
-      },
-      {
-        id: 'app_01J9XAK4M6P8Q0R2T4V6W8Y002',
-        jobId: ALL_JOBS[1]?.id || 'job_02',
-        jobTitle: 'Thực Tập Sinh Backend Intern Full Time',
-        companyName: 'CÔNG TY TNHH JOYHUB VIỆT NAM',
-        appliedAt: '21-08-2026 22:31',
-        status: 'Tiếp nhận',
-        score: 88,
-        matchLevel: 'Tiếp nhận',
-        badgeColor: APPLICATION_STATUS_CONFIG['Tiếp nhận'].color,
-        badgeBg: APPLICATION_STATUS_CONFIG['Tiếp nhận'].badgeBg,
-        cvName: 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf',
-        statusMessage: APPLICATION_STATUS_CONFIG['Tiếp nhận'].message,
-        statusDate: '28-08-2026'
-      },
-      {
-        id: 'app_01J9XAK4M6P8Q0R2T4V6W8Y003',
-        jobId: ALL_JOBS[2]?.id || 'job_03',
-        jobTitle: 'Kỹ sư Giải pháp Đám mây AWS Cloud',
-        companyName: 'CÔNG TY CỔ PHẦN VINSOC',
-        appliedAt: '20-08-2026 14:15',
-        status: 'Duyệt hồ sơ',
-        score: 92,
-        matchLevel: 'Xuất sắc',
-        badgeColor: APPLICATION_STATUS_CONFIG['Duyệt hồ sơ'].color,
-        badgeBg: APPLICATION_STATUS_CONFIG['Duyệt hồ sơ'].badgeBg,
-        cvName: 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf',
-        statusMessage: APPLICATION_STATUS_CONFIG['Duyệt hồ sơ'].message,
-        statusDate: '27-08-2026'
-      },
-      {
-        id: 'app_01J9XAK4M6P8Q0R2T4V6W8Y004',
-        jobId: ALL_JOBS[3]?.id || 'job_04',
-        jobTitle: 'Senior DevOps / Site Reliability Engineer',
-        companyName: 'KMS TECHNOLOGY VIỆT NAM',
-        appliedAt: '15-08-2026 11:00',
-        status: 'Cân nhắc',
-        score: 79,
-        matchLevel: 'Khá',
-        badgeColor: APPLICATION_STATUS_CONFIG['Cân nhắc'].color,
-        badgeBg: APPLICATION_STATUS_CONFIG['Cân nhắc'].badgeBg,
-        cvName: 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf',
-        statusMessage: APPLICATION_STATUS_CONFIG['Cân nhắc'].message,
-        statusDate: '22-08-2026'
-      },
-      {
-        id: 'app_01J9XAK4M6P8Q0R2T4V6W8Y005',
-        jobId: ALL_JOBS[4]?.id || 'job_05',
-        jobTitle: 'Chuyên viên Phát triển AI / Fullstack Engineer',
-        companyName: 'CÔNG TY TNHH AUTHENTIC EDUCATION',
-        appliedAt: '18-08-2026 09:30',
-        status: 'Phù hợp',
-        score: 95,
-        matchLevel: 'Rất cao',
-        badgeColor: APPLICATION_STATUS_CONFIG['Phù hợp'].color,
-        badgeBg: APPLICATION_STATUS_CONFIG['Phù hợp'].badgeBg,
-        cvName: 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf',
-        statusMessage: APPLICATION_STATUS_CONFIG['Phù hợp'].message,
-        statusDate: '24-08-2026'
-      }
-    ];
+    return [];
   });
 
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
@@ -482,9 +406,57 @@ export const CandidateDashboard: React.FC = () => {
     };
   });
 
-  const handleSavePreferences = (e: React.FormEvent) => {
+  useEffect(() => {
+    let isMounted = true;
+    api.getCandidateProfile()
+      .then((profile) => {
+        if (!isMounted || !profile) return;
+        const nextPrefs: JobPreferences = {
+          targetRole: profile.targetRole || 'DevOps / Cloud Security Engineer',
+          expectedSalary: profile.expectedSalary || '35 - 50 triệu / tháng',
+          preferredLocation: profile.preferredLocation || 'Hà Nội',
+          experienceLevel: profile.experienceLevel || 'Middle / Senior (3 - 5 năm)',
+          skills: Array.isArray(profile.skills) ? profile.skills.join(', ') : (profile.skills || 'AWS, Terraform, Docker, Kubernetes, CI/CD')
+        };
+        setPreferences(nextPrefs);
+        localStorage.setItem('candidate_job_preferences', JSON.stringify(nextPrefs));
+      })
+      .catch(() => {});
+
+    api.getMyCvs()
+      .then((items) => {
+        if (!isMounted || !Array.isArray(items)) return;
+        const mapped: StoredResume[] = items.map((cv: any) => ({
+          id: cv.cvId || cv.id || `cv_${Date.now()}`,
+          fileName: cv.fileName || 'CV.pdf',
+          fileSize: typeof cv.fileSize === 'number' ? `${(cv.fileSize / (1024 * 1024)).toFixed(1)} MB` : String(cv.fileSize || '1.0 MB'),
+          uploadedAt: cv.uploadedAt ? new Date(cv.uploadedAt).toLocaleDateString('vi-VN') : new Date().toLocaleDateString('vi-VN'),
+          isPrimary: Boolean(cv.isDefault)
+        }));
+        setResumes(mapped);
+        localStorage.setItem('candidate_resumes', JSON.stringify(mapped));
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const handleSavePreferences = async (e: React.FormEvent) => {
     e.preventDefault();
     localStorage.setItem('candidate_job_preferences', JSON.stringify(preferences));
+    try {
+      await api.updateCandidateProfile({
+        targetRole: preferences.targetRole,
+        expectedSalary: preferences.expectedSalary,
+        preferredLocation: preferences.preferredLocation,
+        experienceLevel: preferences.experienceLevel,
+        skills: preferences.skills.split(',').map((s) => s.trim()).filter(Boolean)
+      });
+    } catch {
+      // Cached locally
+    }
     triggerAlert('Đã lưu thành công cài đặt gợi ý việc làm');
   };
 
@@ -500,35 +472,33 @@ export const CandidateDashboard: React.FC = () => {
       const stored = localStorage.getItem('candidate_resumes');
       if (stored) return JSON.parse(stored);
     } catch {}
-    return [
-      {
-        id: 'cv_01',
-        fileName: 'Nguyen_Thanh_Tin_Senior_Cloud_DevOps.pdf',
-        fileSize: '1.8 MB',
-        uploadedAt: '05/11/2026',
-        isPrimary: true
-      },
-      {
-        id: 'cv_02',
-        fileName: 'Nguyen_Thanh_Tin_Solution_Architect_EN.pdf',
-        fileSize: '2.4 MB',
-        uploadedAt: '01/11/2026',
-        isPrimary: false
-      }
-    ];
+    return [];
   });
 
-  const handleUploadResume = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadResume = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
-      alert('Dung lượng tệp vượt quá giới hạn cho phép (tối đa 5MB).');
+      triggerAlert('Dung lượng tệp vượt quá giới hạn cho phép (tối đa 5MB).');
       return;
     }
 
+    let savedId = `cv_${Date.now()}`;
+    try {
+      const saved = await api.saveCvToVault({
+        fileName: file.name,
+        fileSize: file.size,
+        s3Key: `vault/${savedId}/${file.name}`,
+        isDefault: resumes.length === 0
+      });
+      if (saved?.cvId) savedId = saved.cvId;
+    } catch {
+      // Fallback to local storage if offline
+    }
+
     const newResume: StoredResume = {
-      id: `cv_${Date.now()}`,
+      id: savedId,
       fileName: file.name,
       fileSize: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
       uploadedAt: new Date().toLocaleDateString('vi-VN'),
@@ -538,7 +508,7 @@ export const CandidateDashboard: React.FC = () => {
     const updated = [newResume, ...resumes];
     setResumes(updated);
     localStorage.setItem('candidate_resumes', JSON.stringify(updated));
-    triggerAlert('Tải lên CV mới thành công. Hồ sơ đã được quét mã độc an toàn.');
+    triggerAlert('Tải lên CV mới thành công. Hồ sơ đã được lưu vào Kho CV.');
   };
 
   const handleSetPrimaryResume = (id: string) => {
@@ -548,8 +518,13 @@ export const CandidateDashboard: React.FC = () => {
     triggerAlert('Đã cập nhật CV mặc định để nộp hồ sơ');
   };
 
-  const handleDeleteResume = (id: string) => {
+  const handleDeleteResume = async (id: string) => {
     if (!window.confirm('Bạn có chắc chắn muốn xóa tệp CV này khỏi hệ thống?')) return;
+    try {
+      await api.deleteCvFromVault(id);
+    } catch {
+      // Ignore if local-only item
+    }
     const updated = resumes.filter((r) => r.id !== id);
     if (updated.length > 0 && !updated.some((r) => r.isPrimary)) {
       updated[0].isPrimary = true;
@@ -1555,9 +1530,9 @@ export const CandidateDashboard: React.FC = () => {
                       <button
                         type="button"
                         className="cd-btn-secondary"
-                        onClick={() => alert(`Đang chuẩn bị tải xuống: ${cv.fileName}`)}
+                        onClick={() => triggerAlert(`Hồ sơ ${cv.fileName} đã được lưu trong Kho CV cá nhân.`)}
                       >
-                        Tải xuống
+                        Kiểm tra trạng thái
                       </button>
                       <button
                         type="button"

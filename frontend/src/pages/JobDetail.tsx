@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { getJobById, ALL_JOBS } from '../data/jobsData';
+import { getJobById, ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { useAuth } from '../context/AuthContext';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import '../styles/job-detail.css';
@@ -24,7 +24,72 @@ export const JobDetail: React.FC = () => {
   const navigate = useNavigate();
   const { isAuthenticated, role, user } = useAuth();
 
-  const job = id ? getJobById(id) : undefined;
+  const initialStaticJob = id ? getJobById(id) : undefined;
+  const [job, setJob] = useState<DetailedJob | undefined>(initialStaticJob);
+  const [loadingJob, setLoadingJob] = useState<boolean>(!initialStaticJob && Boolean(id));
+
+  useEffect(() => {
+    if (!id) return;
+    let isMounted = true;
+    const staticFallback = getJobById(id);
+    if (!staticFallback) setLoadingJob(true);
+
+    api.getJobById(id)
+      .then((item) => {
+        if (!isMounted || !item) return;
+        const locObj = typeof item.location === 'object' ? item.location : undefined;
+        const locStr =
+          typeof item.location === 'string'
+            ? item.location
+            : locObj?.city || locObj?.province || 'Toàn quốc';
+        const salObj = typeof item.salary === 'object' ? item.salary : undefined;
+        const salText =
+          typeof item.salary === 'string'
+            ? item.salary
+            : salObj?.salaryText ||
+              (salObj?.min && salObj?.max ? `${salObj.min} - ${salObj.max} triệu / tháng` : 'Thỏa thuận');
+        const expStr =
+          typeof item.experience === 'object'
+            ? item.experience?.experienceText || '1+ năm kinh nghiệm'
+            : item.experience || staticFallback?.experience || '1+ năm kinh nghiệm';
+
+        setJob({
+          ...(staticFallback || ALL_JOBS[0]),
+          id: item.jobId || item.id || id,
+          title: item.title || staticFallback?.title || 'Vị trí tuyển dụng',
+          companyName: item.companyName || staticFallback?.companyName || 'Doanh nghiệp đối tác',
+          companyScale: item.companyScale || staticFallback?.companyScale || '100 - 500 nhân viên',
+          location: locStr,
+          rawLocation: locObj || staticFallback?.rawLocation,
+          salaryText: salText,
+          salaryMin: salObj?.min !== undefined ? Number(salObj.min) : staticFallback?.salaryMin || 15,
+          salaryMax: salObj?.max !== undefined ? Number(salObj.max) : staticFallback?.salaryMax || 35,
+          experience: expStr,
+          level: item.level || staticFallback?.level || 'Senior',
+          workType: item.workplaceType || item.workType || staticFallback?.workType || 'Hybrid',
+          skills: Array.isArray(item.skills) && item.skills.length > 0 ? item.skills : staticFallback?.skills || [],
+          description: item.description || staticFallback?.description || '',
+          requirements: Array.isArray(item.requirements) && item.requirements.length > 0
+            ? item.requirements
+            : staticFallback?.requirements || [],
+          benefits: Array.isArray(item.benefits) && item.benefits.length > 0
+            ? item.benefits
+            : staticFallback?.benefits || [],
+          deadline: item.deadline || staticFallback?.deadline || '2026-12-31T23:59:59.000Z',
+          isVerified: true
+        });
+      })
+      .catch(() => {
+        // Keep static fallback if offline
+      })
+      .finally(() => {
+        if (isMounted) setLoadingJob(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [id]);
 
   const [isBookmarked, setIsBookmarked] = useState<boolean>(() => {
     if (!isAuthenticated || role !== 'candidate') return false;
@@ -137,6 +202,14 @@ export const JobDetail: React.FC = () => {
       })
       .catch(() => {});
   }, [job, isAuthenticated, role]);
+
+  if (loadingJob) {
+    return (
+      <div className="jd-container" style={{ textAlign: 'center', padding: '64px 20px' }}>
+        <p style={{ fontSize: '15px', color: 'var(--color-outline)' }}>Đang tải thông tin vị trí tuyển dụng...</p>
+      </div>
+    );
+  }
 
   // If job is not found
   if (!job) {

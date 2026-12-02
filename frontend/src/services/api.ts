@@ -182,6 +182,28 @@ class ApiService {
   }
 
   /**
+   * Jobs: PUT /api/v1/jobs/{id} (Update Job & Rubric)
+   */
+  public async updateJob(jobId: string, payload: any): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  /**
+   * Jobs: PATCH /api/v1/jobs/{id}/status (Toggle OPEN / CLOSED)
+   */
+  public async updateJobStatus(jobId: string, status: 'OPEN' | 'CLOSED'): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status })
+    });
+    return res.data;
+  }
+
+  /**
    * Companies: GET /api/v1/companies/{id}/jobs
    */
   public async getCompanyJobs(companyId: string): Promise<any[]> {
