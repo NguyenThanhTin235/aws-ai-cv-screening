@@ -1,11 +1,25 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../../services/api';
 import type { AdminModerationCompany, AdminModerationJob } from '../../types';
 
 export const TenantJobModeration: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'companies' ? 'companies' : 'jobs';
+
   const [jobs, setJobs] = useState<AdminModerationJob[]>([]);
   const [companies, setCompanies] = useState<AdminModerationCompany[]>([]);
-  const [activeTab, setActiveTab] = useState<'jobs' | 'companies'>('jobs');
+  const [activeTab, setActiveTabState] = useState<'jobs' | 'companies'>(initialTab);
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab') === 'companies' ? 'companies' : 'jobs';
+    setActiveTabState(paramTab);
+  }, [searchParams]);
+
+  const setActiveTab = (tab: 'jobs' | 'companies') => {
+    setActiveTabState(tab);
+    setSearchParams(tab === 'companies' ? { tab: 'companies' } : {}, { replace: true });
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

@@ -33,8 +33,9 @@ const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     location.pathname === '/register-recruiter' ||
     location.pathname === '/dang-ky-tuyen-dung' ||
     location.pathname === '/dang-ky-nha-tuyen-dung';
+  const isAdminPage = location.pathname.startsWith('/admin');
 
-  if (isAuthPage) {
+  if (isAuthPage || isAdminPage) {
     return <>{children}</>;
   }
 
