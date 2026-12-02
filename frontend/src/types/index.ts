@@ -201,4 +201,112 @@ export interface ApplicationItem {
   updatedAt: string;
 }
 
+export interface PrivacyConsentsResponse {
+  consents: {
+    talentPool: boolean;
+    emailNotifications: boolean;
+    aiImprovement: boolean;
+  };
+  consentHistory: Array<{
+    SK: string;
+    purpose: string;
+    status: string;
+    termsVersion?: string;
+    grantedAt: string;
+  }>;
+  dsrRequests: Array<{
+    requestId: string;
+    status: string;
+    reason?: string;
+    requestedAt: string;
+    completedAt?: string;
+    rejectionReason?: string;
+  }>;
+}
+
+export interface DsrRequestItem {
+  requestId: string;
+  userId: string;
+  userEmail: string;
+  userName?: string;
+  cognitoUsername?: string;
+  reason?: string;
+  status: 'PENDING_APPROVAL' | 'PROCESSING' | 'COMPLETED' | 'REJECTED';
+  requestedAt: string;
+  completedAt?: string;
+  approvedBy?: string;
+  rejectionReason?: string;
+  summary?: {
+    deletedS3Objects: number;
+    anonymizedApplications: number;
+    removedPoolEntries: number;
+    deletedUserRecords: number;
+    cognitoDisabled: boolean;
+  };
+}
+
+export interface AdminOverviewData {
+  counts: {
+    totalJobs: number;
+    openJobs: number;
+    suspendedJobs: number;
+    totalCompanies: number;
+    totalApplications: number;
+    aiCompleted: number;
+    strongMatches: number;
+    needsManualReview: number;
+    pendingDsrRequests: number;
+  };
+  queues: {
+    cvQueueVisible: number;
+    cvQueueInFlight: number;
+    dlqVisible: number;
+  };
+  recentExecutions: Array<{
+    name: string;
+    status: string;
+    startDate?: string;
+    stopDate?: string;
+  }>;
+  alarms: Array<{
+    alarmName: string;
+    stateValue: string;
+    stateReason?: string;
+  }>;
+  finops: {
+    monthlyBudgetUsd: number;
+    architectureMode: string;
+    networkSavingsMonthlyUsd: number;
+  };
+}
+
+export interface AdminModerationJob {
+  id: string;
+  jobId?: string;
+  title: string;
+  companyName: string;
+  level?: string;
+  status: string;
+  moderationStatus?: string;
+  createdAt?: string;
+}
+
+export interface AdminModerationCompany {
+  id?: string;
+  companyId?: string;
+  name?: string;
+  companyName?: string;
+  industry?: string;
+  size?: string;
+  verified?: boolean;
+}
+
+export interface DlqMessageItem {
+  messageId: string;
+  receiptHandle: string;
+  body: string;
+  attributes?: Record<string, string>;
+}
+
+
 

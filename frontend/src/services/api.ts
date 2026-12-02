@@ -8,7 +8,13 @@ import {
   AuditTrailItem,
   SkillGapSummary,
   TalentPoolItem,
-  RediscoveryCandidate
+  RediscoveryCandidate,
+  PrivacyConsentsResponse,
+  DsrRequestItem,
+  AdminOverviewData,
+  AdminModerationJob,
+  AdminModerationCompany,
+  DlqMessageItem
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -435,6 +441,128 @@ class ApiService {
     recommendations: RediscoveryCandidate[];
   }> {
     const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}/talent-rediscovery`);
+    return res.data;
+  }
+
+  public async inviteFromTalentPool(
+    candidateId: string,
+    payload: { companyId?: string; jobId?: string; jobTitle?: string; message?: string }
+  ): Promise<{ candidateId: string; emailSent: boolean; reason?: string }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/talent-pool/${candidateId}/invite`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  // --- Phase 4 Privacy, DSR & Admin Portal APIs ---
+
+  public async getPrivacyConsents(): Promise<PrivacyConsentsResponse> {
+    const res = await this.request<ApiResponse<PrivacyConsentsResponse>>('/api/v1/privacy/consents');
+    return res.data;
+  }
+
+  public async updatePrivacyConsent(payload: {
+    purpose: 'TALENT_POOL' | 'EMAIL_NOTIFICATIONS' | 'AI_IMPROVEMENT';
+    status: 'GRANTED' | 'REVOKED';
+    termsVersion?: string;
+  }): Promise<{ purpose: string; status: string; removedFromPools?: number; message: string }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/privacy/consent', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async exportMyData(): Promise<Record<string, unknown>> {
+    const res = await this.request<ApiResponse<Record<string, unknown>>>('/api/v1/privacy/export-data');
+    return res.data;
+  }
+
+  public async requestAccountDeletion(payload: {
+    confirmationText: string;
+    reason?: string;
+  }): Promise<{ requestId: string; status: string; message: string }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/privacy/delete-account', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async getAdminOverview(): Promise<AdminOverviewData> {
+    const res = await this.request<ApiResponse<AdminOverviewData>>('/api/v1/admin/overview');
+    return res.data;
+  }
+
+  public async getAdminModerationJobs(): Promise<{
+    jobs: AdminModerationJob[];
+    companies: AdminModerationCompany[];
+  }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/admin/moderation/jobs');
+    return res.data;
+  }
+
+  public async moderateJob(
+    jobId: string,
+    moderationStatus: 'APPROVED' | 'SUSPENDED'
+  ): Promise<{ jobId: string; moderationStatus: string; status: string }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/admin/moderation/jobs/${jobId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ moderationStatus })
+    });
+    return res.data;
+  }
+
+  public async getAdminDlqMessages(): Promise<{
+    approximateCount: number;
+    inFlightCount: number;
+    messages: DlqMessageItem[];
+  }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/admin/dlq/messages');
+    return res.data;
+  }
+
+  public async redriveDlq(payload: {
+    mode?: 'ALL';
+    receiptHandle?: string;
+    body?: string;
+  }): Promise<{ message: string; movedCount?: number; taskHandle?: string }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/admin/dlq/redrive', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async deleteDlqMessage(payload: {
+    receiptHandle?: string;
+    purgeAll?: boolean;
+  }): Promise<{ deleted?: boolean; purged?: boolean }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/admin/dlq/messages', {
+      method: 'DELETE',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async getAdminDsrRequests(): Promise<DsrRequestItem[]> {
+    const res = await this.request<ApiResponse<DsrRequestItem[]>>('/api/v1/admin/dsr-requests');
+    return res.data || [];
+  }
+
+  public async approveDsrRequest(requestId: string): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/admin/dsr-requests/${requestId}/approve`, {
+      method: 'POST'
+    });
+    return res.data;
+  }
+
+  public async rejectDsrRequest(requestId: string, reason: string): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/admin/dsr-requests/${requestId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
     return res.data;
   }
 }

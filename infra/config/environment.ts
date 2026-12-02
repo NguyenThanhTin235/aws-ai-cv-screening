@@ -39,6 +39,7 @@ export interface EnvironmentConfig {
   maxUploadSizeBytes: number;
   presignedUrlTtlSeconds: number;
   notificationSenderEmail?: string;
+  opsAlertEmail: string;
   googleClientId?: string;
   googleClientSecret?: string;
 }
@@ -58,7 +59,8 @@ export function getEnvironmentConfig(): EnvironmentConfig {
     ],
     maxUploadSizeBytes: 5 * 1024 * 1024, // 5MB
     presignedUrlTtlSeconds: 300, // 5 minutes
-    notificationSenderEmail: process.env.SES_SENDER_EMAIL || 'no-reply@screening.example.com',
+    notificationSenderEmail: process.env.SES_SENDER_EMAIL || 'tinthanhn81@gmail.com',
+    opsAlertEmail: process.env.OPS_ALERT_EMAIL || 'tinthanhn81@gmail.com',
     googleClientId: process.env.GOOGLE_CLIENT_ID || '1038087279902-husm5cmfn4nbk3prnrg63b0loqlv0vfb.apps.googleusercontent.com',
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET
   };

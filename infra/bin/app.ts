@@ -68,6 +68,8 @@ const computeAndApiStack = new ComputeAndApiStack(
     mainTable: storageAndQueueStack.mainTable,
     quarantineBucket: storageAndQueueStack.quarantineBucket,
     cvQueue: storageAndQueueStack.cvQueue,
+    cvDlq: storageAndQueueStack.cvDlq,
+    encryptionKey: storageAndQueueStack.encryptionKey,
     stateMachine: aiPipelineStack.stateMachine,
     webSocketCallbackUrl: aiPipelineStack.webSocketStage.callbackUrl,
     webAclArn: authAndEdgeStack.webAclArn,

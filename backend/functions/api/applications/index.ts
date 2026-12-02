@@ -18,6 +18,11 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
+import { sendTemplatedEmail } from '../../../shared/email/ses-service.js';
+import {
+  buildInterviewInviteEmail,
+  buildRejectionEmail
+} from '../../../shared/email/templates.js';
 import {
   requireAuth,
   assertRole,
@@ -625,12 +630,44 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         );
       }
 
+      // Send SES email notification on Interview Invite or Rejection (non-blocking)
+      let emailSent = false;
+      const upperStatus = String(targetStatus).trim().toUpperCase();
+      if (app.candidateEmail && app.candidateId !== 'ANONYMIZED_USER') {
+        const isInvite = ['INVITED', 'SHORTLISTED', 'APPROVED', 'DUYỆT HỒ SƠ'].includes(upperStatus);
+        const isReject = ['REJECTED', 'CHƯA PHÙ HỢP'].includes(upperStatus);
+        if (isInvite || isReject) {
+          const tpl = isInvite
+            ? buildInterviewInviteEmail({
+                candidateName: String(app.candidateName || 'Ứng viên'),
+                jobTitle: String(app.jobTitle || 'Vị trí tuyển dụng'),
+                companyName: String(app.companyName || 'Doanh nghiệp'),
+                statusMessage: statusMessage || undefined
+              })
+            : buildRejectionEmail({
+                candidateName: String(app.candidateName || 'Ứng viên'),
+                jobTitle: String(app.jobTitle || 'Vị trí tuyển dụng'),
+                companyName: String(app.companyName || 'Doanh nghiệp'),
+                statusMessage: statusMessage || undefined
+              });
+          const mailRes = await sendTemplatedEmail({
+            to: String(app.candidateEmail),
+            subject: tpl.subject,
+            html: tpl.html,
+            text: tpl.text,
+            applicationId
+          });
+          emailSent = mailRes.sent;
+        }
+      }
+
       return successResponse({
         applicationId,
         status: targetStatus,
         statusMessage: statusMessage || `Trạng thái hồ sơ đã cập nhật: ${targetStatus}`,
         statusDate: sdate,
-        updatedAt: now
+        updatedAt: now,
+        emailSent
       });
     }
 

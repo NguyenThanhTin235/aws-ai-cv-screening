@@ -1,10 +1,15 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as cloudtrail from 'aws-cdk-lib/aws-cloudtrail';
 import { EnvironmentConfig } from '../../config/environment';
 
 export interface ObservabilityStackProps extends cdk.StackProps {
@@ -21,6 +26,9 @@ export class ObservabilityStack extends cdk.Stack {
   public readonly dlqAlarm: cloudwatch.Alarm;
   public readonly api5xxAlarm: cloudwatch.Alarm;
   public readonly sfnFailedAlarm?: cloudwatch.Alarm;
+  public readonly alertTopic: sns.Topic;
+  public readonly auditTrailBucket: s3.Bucket;
+  public readonly auditTrail: cloudtrail.Trail;
 
   constructor(scope: Construct, id: string, props: ObservabilityStackProps) {
     super(scope, id, props);
@@ -98,7 +106,14 @@ export class ObservabilityStack extends cdk.Stack {
       })
     );
 
-    // 4. CloudWatch Alarms
+    // 4. SNS Topic & CloudWatch Alarms
+    this.alertTopic = new sns.Topic(this, 'OpsAlertTopic', {
+      topicName: `${config.projectName}-${config.stage}-ops-alerts`,
+      displayName: 'CloudJob AI Screening Portal Ops Alerts'
+    });
+    this.alertTopic.addSubscription(new subscriptions.EmailSubscription(config.opsAlertEmail));
+    const snsAction = new cwActions.SnsAction(this.alertTopic);
+
     this.dlqAlarm = new cloudwatch.Alarm(this, 'DlqMessagesAlarm', {
       alarmName: `${config.projectName}-${config.stage}-dlq-not-empty`,
       alarmDescription: 'Alert when any failed message lands in the CV Processing DLQ',
@@ -108,6 +123,7 @@ export class ObservabilityStack extends cdk.Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
     });
+    this.dlqAlarm.addAlarmAction(snsAction);
 
     this.api5xxAlarm = new cloudwatch.Alarm(this, 'Api5xxErrorsAlarm', {
       alarmName: `${config.projectName}-${config.stage}-api-5xx-spike`,
@@ -118,6 +134,7 @@ export class ObservabilityStack extends cdk.Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
     });
+    this.api5xxAlarm.addAlarmAction(snsAction);
 
     if (stateMachine) {
       const sfnFailed = stateMachine.metricFailed({
@@ -159,7 +176,32 @@ export class ObservabilityStack extends cdk.Stack {
         comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
       });
+      this.sfnFailedAlarm.addAlarmAction(snsAction);
     }
+
+    // 5. AWS CloudTrail (Management Event Auditing -> S3)
+    this.auditTrailBucket = new s3.Bucket(this, 'AuditTrailBucket', {
+      bucketName: `${config.projectName}-${config.stage}-cloudtrail-${cdk.Aws.ACCOUNT_ID}`,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      lifecycleRules: [
+        {
+          id: 'ExpireCloudTrailLogsAfter90Days',
+          expiration: cdk.Duration.days(90)
+        }
+      ],
+      removalPolicy: config.removalPolicy,
+      autoDeleteObjects: config.removalPolicy === cdk.RemovalPolicy.DESTROY
+    });
+
+    this.auditTrail = new cloudtrail.Trail(this, 'PortalAuditTrail', {
+      trailName: `${config.projectName}-${config.stage}-audit-trail`,
+      bucket: this.auditTrailBucket,
+      isMultiRegionTrail: false,
+      includeGlobalServiceEvents: true,
+      managementEvents: cloudtrail.ReadWriteType.ALL
+    });
 
     // Stack Outputs
     new cdk.CfnOutput(this, 'DashboardNameOutput', {
@@ -172,6 +214,18 @@ export class ObservabilityStack extends cdk.Stack {
       value: this.dlqAlarm.alarmArn,
       description: 'DLQ CloudWatch Alarm ARN',
       exportName: `${config.projectName}-${config.stage}-DlqAlarmArn`
+    });
+
+    new cdk.CfnOutput(this, 'AlertTopicArnOutput', {
+      value: this.alertTopic.topicArn,
+      description: 'SNS Ops Alert Topic ARN',
+      exportName: `${config.projectName}-${config.stage}-AlertTopicArn`
+    });
+
+    new cdk.CfnOutput(this, 'AuditTrailArnOutput', {
+      value: this.auditTrail.trailArn,
+      description: 'AWS CloudTrail ARN',
+      exportName: `${config.projectName}-${config.stage}-AuditTrailArn`
     });
   }
 }

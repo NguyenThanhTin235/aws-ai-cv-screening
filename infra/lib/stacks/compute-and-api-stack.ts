@@ -9,6 +9,8 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
@@ -21,6 +23,8 @@ export interface ComputeAndApiStackProps extends cdk.StackProps {
   mainTable: dynamodb.ITable;
   quarantineBucket: s3.IBucket;
   cvQueue?: sqs.IQueue;
+  cvDlq?: sqs.IQueue;
+  encryptionKey?: kms.IKey;
   stateMachine?: sfn.IStateMachine;
   webSocketCallbackUrl?: string;
   webAclArn?: string;
@@ -35,6 +39,9 @@ export class ComputeAndApiStack extends cdk.Stack {
   public readonly applicationsFunction: lambda.Function;
   public readonly usersFunction: lambda.Function;
   public readonly aiReviewFunction: nodejs.NodejsFunction;
+  public readonly privacyFunction: nodejs.NodejsFunction;
+  public readonly dsrAnonymizeFunction: nodejs.NodejsFunction;
+  public readonly adminFunction: nodejs.NodejsFunction;
   public readonly webAclAssociation?: wafv2.CfnWebACLAssociation;
   public readonly distribution: cloudfront.Distribution;
 
@@ -196,7 +203,8 @@ export class ComputeAndApiStack extends cdk.Stack {
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
         QUARANTINE_BUCKET: quarantineBucket.bucketName,
-        CV_QUEUE_URL: props.cvQueue?.queueUrl || ''
+        CV_QUEUE_URL: props.cvQueue?.queueUrl || '',
+        SES_SENDER_EMAIL: config.notificationSenderEmail || 'tinthanhn81@gmail.com'
       }
     });
     mainTable.grantReadWriteData(this.applicationsFunction);
@@ -205,6 +213,13 @@ export class ComputeAndApiStack extends cdk.Stack {
     if (props.cvQueue) {
       props.cvQueue.grantSendMessages(this.applicationsFunction);
     }
+    this.applicationsFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowSesSendEmailApplications',
+        actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+        resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`]
+      })
+    );
 
     // 4.4 Users & Profiles Lambda Function
     this.usersFunction = new lambda.Function(this, 'UsersFunction', {
@@ -244,13 +259,21 @@ export class ComputeAndApiStack extends cdk.Stack {
         TABLE_NAME: mainTable.tableName,
         STATE_MACHINE_ARN: props.stateMachine?.stateMachineArn || '',
         WS_API_ENDPOINT: props.webSocketCallbackUrl || '',
-        BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
+        BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+        SES_SENDER_EMAIL: config.notificationSenderEmail || 'tinthanhn81@gmail.com'
       }
     });
     mainTable.grantReadWriteData(this.aiReviewFunction);
     if (props.stateMachine) {
       props.stateMachine.grantStartExecution(this.aiReviewFunction);
     }
+    this.aiReviewFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowSesSendEmailTalentInvite',
+        actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+        resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`]
+      })
+    );
     this.aiReviewFunction.addToRolePolicy(
       new iam.PolicyStatement({
         sid: 'AllowBedrockTalentRediscovery',
@@ -267,6 +290,121 @@ export class ComputeAndApiStack extends cdk.Stack {
         sid: 'AllowWebSocketPushFromManualReview',
         actions: ['execute-api:ManageConnections'],
         resources: [`arn:aws:execute-api:${this.region}:${this.account}:*/*/@connections/*`]
+      })
+    );
+
+    // 4.6 DSR Anonymization Worker Lambda (Strict Least Privilege: S3 Delete + Cognito Disable)
+    this.dsrAnonymizeFunction = new nodejs.NodejsFunction(this, 'DsrAnonymizeFunction', {
+      functionName: `${config.projectName}-${config.stage}-dsr-anonymize`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/pipeline/dsr-anonymize/index.ts'),
+      timeout: cdk.Duration.seconds(60),
+      memorySize: 512,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
+      bundling: { minify: true, sourceMap: false, target: 'node20' },
+      environment: {
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        QUARANTINE_BUCKET: quarantineBucket.bucketName,
+        USER_POOL_ID: userPool.userPoolId
+      }
+    });
+    mainTable.grantReadWriteData(this.dsrAnonymizeFunction);
+    quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'quarantine/*');
+    quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'verified/*');
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(this.dsrAnonymizeFunction);
+    }
+    this.dsrAnonymizeFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowCognitoDisableForDsr',
+        actions: ['cognito-idp:AdminDisableUser', 'cognito-idp:ListUsers'],
+        resources: [userPool.userPoolArn]
+      })
+    );
+
+    // 4.7 Privacy & Granular Consent Lambda
+    this.privacyFunction = new nodejs.NodejsFunction(this, 'PrivacyFunction', {
+      functionName: `${config.projectName}-${config.stage}-privacy`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/privacy/index.ts'),
+      timeout: cdk.Duration.seconds(15),
+      memorySize: 256,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
+      bundling: { minify: true, sourceMap: false, target: 'node20' },
+      environment: {
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName
+      }
+    });
+    mainTable.grantReadWriteData(this.privacyFunction);
+
+    // 4.8 Admin Portal Lambda (Moderation, DLQ Redrive, DSR Approval, Overview)
+    this.adminFunction = new nodejs.NodejsFunction(this, 'AdminFunction', {
+      functionName: `${config.projectName}-${config.stage}-admin`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/admin/index.ts'),
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 512,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
+      bundling: { minify: true, sourceMap: false, target: 'node20' },
+      environment: {
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        CV_QUEUE_URL: props.cvQueue?.queueUrl || '',
+        CV_QUEUE_ARN: props.cvQueue?.queueArn || '',
+        CV_DLQ_URL: props.cvDlq?.queueUrl || '',
+        CV_DLQ_ARN: props.cvDlq?.queueArn || '',
+        STATE_MACHINE_ARN: props.stateMachine?.stateMachineArn || '',
+        DSR_ANONYMIZE_FUNCTION_NAME: this.dsrAnonymizeFunction.functionName
+      }
+    });
+    mainTable.grantReadWriteData(this.adminFunction);
+    this.dsrAnonymizeFunction.grantInvoke(this.adminFunction);
+    if (props.cvDlq && props.cvQueue) {
+      props.cvDlq.grantConsumeMessages(this.adminFunction);
+      props.cvQueue.grantSendMessages(this.adminFunction);
+      this.adminFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          sid: 'AllowAdminSqsDlqRedrive',
+          actions: [
+            'sqs:GetQueueAttributes',
+            'sqs:StartMessageMoveTask',
+            'sqs:PurgeQueue'
+          ],
+          resources: [props.cvDlq.queueArn, props.cvQueue.queueArn]
+        })
+      );
+    }
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(this.adminFunction);
+    }
+    if (props.stateMachine) {
+      this.adminFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          sid: 'AllowAdminListSfnExecutions',
+          actions: ['states:ListExecutions'],
+          resources: [props.stateMachine.stateMachineArn]
+        })
+      );
+    }
+    this.adminFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowAdminDescribeCloudWatchAlarms',
+        actions: ['cloudwatch:DescribeAlarms'],
+        resources: [`arn:aws:cloudwatch:${this.region}:${this.account}:alarm:${config.projectName}-${config.stage}-*`]
       })
     );
 
@@ -372,6 +510,9 @@ export class ComputeAndApiStack extends cdk.Stack {
     const talentPoolCandidateResource = talentPoolResource.addResource('{candidateId}');
     talentPoolCandidateResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
 
+    const talentPoolInviteResource = talentPoolCandidateResource.addResource('invite');
+    talentPoolInviteResource.addMethod('POST', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
+
     // 4.7 Users & Profiles Resources & Endpoints
     const usersResource = v1Resource.addResource('users');
     const usersMeResource = usersResource.addResource('me');
@@ -392,6 +533,46 @@ export class ComputeAndApiStack extends cdk.Stack {
     const candidateProfileResource = candidateResource.addResource('profile');
     candidateProfileResource.addMethod('GET', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
     candidateProfileResource.addMethod('PUT', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
+
+    // 4.8 Privacy & DSR Routes: /api/v1/privacy/*
+    const privacyResource = v1Resource.addResource('privacy');
+    const privacyConsentsResource = privacyResource.addResource('consents');
+    privacyConsentsResource.addMethod('GET', new apigateway.LambdaIntegration(this.privacyFunction), cognitoAuthMethodOptions);
+
+    const privacyConsentResource = privacyResource.addResource('consent');
+    privacyConsentResource.addMethod('POST', new apigateway.LambdaIntegration(this.privacyFunction), cognitoAuthMethodOptions);
+
+    const privacyExportResource = privacyResource.addResource('export-data');
+    privacyExportResource.addMethod('GET', new apigateway.LambdaIntegration(this.privacyFunction), cognitoAuthMethodOptions);
+
+    const privacyDeleteResource = privacyResource.addResource('delete-account');
+    privacyDeleteResource.addMethod('POST', new apigateway.LambdaIntegration(this.privacyFunction), cognitoAuthMethodOptions);
+
+    // 4.9 Admin Portal Routes: /api/v1/admin/*
+    const adminResource = v1Resource.addResource('admin');
+    const adminOverviewResource = adminResource.addResource('overview');
+    adminOverviewResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    const adminModerationResource = adminResource.addResource('moderation');
+    const adminModJobsResource = adminModerationResource.addResource('jobs');
+    adminModJobsResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    const adminModJobIdResource = adminModJobsResource.addResource('{id}');
+    adminModJobIdResource.addMethod('PATCH', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    const adminDlqResource = adminResource.addResource('dlq');
+    const adminDlqMessagesResource = adminDlqResource.addResource('messages');
+    adminDlqMessagesResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    adminDlqMessagesResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    const adminDlqRedriveResource = adminDlqResource.addResource('redrive');
+    adminDlqRedriveResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    const adminDsrResource = adminResource.addResource('dsr-requests');
+    adminDsrResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    const adminDsrIdResource = adminDsrResource.addResource('{id}');
+    const adminDsrApproveResource = adminDsrIdResource.addResource('approve');
+    adminDsrApproveResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    const adminDsrRejectResource = adminDsrIdResource.addResource('reject');
+    adminDsrRejectResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
 
     // 5. AWS WAF Association (Regional WebACL protection for REST API)
     if (props.webAclArn) {

@@ -6,6 +6,7 @@ import { ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { api } from '../services/api';
 import type { AIEvaluation, AiStatus } from '../types';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
+import { PrivacyDsrTab } from './candidate/PrivacyDsrTab';
 import '../styles/candidate-dashboard.css';
 
 type ActiveTab =
@@ -13,14 +14,16 @@ type ActiveTab =
   | 'applied-jobs'
   | 'matching-jobs'
   | 'job-preferences'
-  | 'my-cv';
+  | 'my-cv'
+  | 'privacy-dsr';
 
 const VALID_TABS: ActiveTab[] = [
   'saved-jobs',
   'applied-jobs',
   'matching-jobs',
   'job-preferences',
-  'my-cv'
+  'my-cv',
+  'privacy-dsr'
 ];
 
 const STATUS_FILTERS = [
@@ -717,6 +720,15 @@ export const CandidateDashboard: React.FC = () => {
                     >
                       <span>CV của tôi</span>
                       <span className="cd-nav-count-badge">{resumes.length}</span>
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      className={`cd-nav-item ${activeTab === 'privacy-dsr' ? 'active' : ''}`}
+                      onClick={() => setActiveTab('privacy-dsr')}
+                    >
+                      <span>Quyền riêng tư và DSR</span>
                     </button>
                   </li>
                 </ul>
@@ -1560,6 +1572,9 @@ export const CandidateDashboard: React.FC = () => {
               </div>
             </section>
           )}
+
+          {/* TAB 6: QUYỀN RIÊNG TƯ & DSR */}
+          {activeTab === 'privacy-dsr' && <PrivacyDsrTab />}
         </main>
       </div>
     </div>

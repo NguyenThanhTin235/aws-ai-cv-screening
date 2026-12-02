@@ -58,6 +58,7 @@ export class AiPipelineStack extends cdk.Stack {
       architecture: lambda.Architecture.ARM_64,
       projectRoot: backendDir,
       depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: {
         minify: true,
         sourceMap: false,
@@ -204,6 +205,27 @@ export class AiPipelineStack extends cdk.Stack {
     });
     mainTable.grantReadWriteData(persistFn);
 
+    const sendEmailFn = new nodejs.NodejsFunction(this, 'PipelineSendEmailFunction', {
+      ...commonNodeProps,
+      functionName: `${config.projectName}-${config.stage}-pipeline-send-email`,
+      entry: path.join(backendDir, 'functions/pipeline/send-email/index.ts'),
+      timeout: cdk.Duration.seconds(15),
+      memorySize: 256,
+      environment: {
+        STAGE: config.stage,
+        TABLE_NAME: mainTable.tableName,
+        SES_SENDER_EMAIL: config.notificationSenderEmail || 'tinthanhn81@gmail.com'
+      }
+    });
+    mainTable.grantReadData(sendEmailFn);
+    sendEmailFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowSesSendEmailPipeline',
+        actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+        resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`]
+      })
+    );
+
     // 3. Step Functions State Machine (AI Screening Workflow)
     const doneSuccess = new sfn.Succeed(this, 'ScreeningCompleted');
     const doneManual = new sfn.Succeed(this, 'RoutedToManualReview');
@@ -269,11 +291,21 @@ export class AiPipelineStack extends cdk.Stack {
       payloadResponseOnly: true
     }).addCatch(persistFailed, { errors: ['States.ALL'], resultPath: '$.errorInfo' });
 
+    const sendEmailTask = new tasks.LambdaInvoke(this, 'SendEmailNotification', {
+      lambdaFunction: sendEmailFn,
+      payload: sfn.TaskInput.fromObject({
+        'applicationId.$': '$.applicationId',
+        'aiScore.$': '$.aiScore',
+        'matchLevel.$': '$.matchLevel'
+      }),
+      resultPath: sfn.JsonPath.DISCARD
+    }).addCatch(doneSuccess, { errors: ['States.ALL'], resultPath: sfn.JsonPath.DISCARD });
+
     const notifyCompleted = new tasks.LambdaInvoke(this, 'NotifyCompleted', {
       lambdaFunction: this.notifyFunction,
       resultPath: sfn.JsonPath.DISCARD
-    }).addCatch(doneSuccess, { errors: ['States.ALL'], resultPath: sfn.JsonPath.DISCARD });
-    persistCompleted.next(notifyCompleted).next(doneSuccess);
+    }).addCatch(sendEmailTask, { errors: ['States.ALL'], resultPath: sfn.JsonPath.DISCARD });
+    persistCompleted.next(notifyCompleted).next(sendEmailTask).next(doneSuccess);
 
     const bedrockScore = new tasks.LambdaInvoke(this, 'BedrockScore', {
       lambdaFunction: scoreFn,

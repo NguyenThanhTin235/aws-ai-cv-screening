@@ -24,6 +24,8 @@ import {
 } from '../../../shared/ai/evaluation-schema.js';
 import { buildRediscoveryUserPrompt } from '../../../shared/ai/prompts.js';
 import { rediscoverTalent } from '../../../shared/ai/bedrock-client.js';
+import { sendTemplatedEmail } from '../../../shared/email/ses-service.js';
+import { buildTalentPoolInviteEmail } from '../../../shared/email/templates.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const STATE_MACHINE_ARN = process.env.STATE_MACHINE_ARN || '';
@@ -859,6 +861,91 @@ export async function handleAiReview(
       return successResponse({
         jobId,
         recommendations: out.result.recommendations
+      });
+    }
+
+    // 10. POST /api/v1/talent-pool/{candidateId}/invite
+    if (method === 'POST' && path.includes('/talent-pool/') && path.endsWith('/invite')) {
+      const user = requireAuth(event);
+      assertRole(user, ['recruiter', 'admin']);
+
+      const candidateId = pathParams.candidateId || path.split('/talent-pool/')[1]?.split('/')[0] || '';
+      const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+      const companyId = String(body.companyId || event.queryStringParameters?.companyId || user.companyId || '');
+      if (!candidateId || !companyId) {
+        return errorResponse('BAD_REQUEST', 'Thiếu candidateId hoặc companyId', 400);
+      }
+      assertCompanyAccess(user, companyId);
+
+      const poolRes = await ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: `COMPANY#${companyId}`, SK: `POOL#${candidateId}` }
+        })
+      );
+      const poolItem = poolRes.Item as Record<string, unknown> | undefined;
+      if (!poolItem) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy ứng viên ${candidateId} trong Kho tài năng`, 404);
+      }
+
+      let jobTitle = String(body.jobTitle || poolItem.pastRole || 'Vị trí mới phù hợp');
+      let companyName = 'Doanh nghiệp đối tác';
+      if (typeof body.jobId === 'string' && body.jobId) {
+        const jobRes = await ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `JOB#${normalizeId(body.jobId, 'job_')}`, SK: 'METADATA' }
+          })
+        );
+        const jobItem = jobRes.Item as Record<string, unknown> | undefined;
+        if (jobItem) {
+          jobTitle = String(jobItem.title || jobTitle);
+          companyName = String(jobItem.companyName || companyName);
+        }
+      }
+
+      const email = String(poolItem.candidateEmail || '');
+      const tpl = buildTalentPoolInviteEmail({
+        candidateName: String(poolItem.candidateName || 'Ứng viên'),
+        jobTitle,
+        companyName,
+        customMessage: typeof body.message === 'string' ? body.message : undefined
+      });
+      const mailRes = await sendTemplatedEmail({
+        to: email,
+        subject: tpl.subject,
+        html: tpl.html,
+        text: tpl.text
+      });
+
+      const now = new Date().toISOString();
+      if (poolItem.sourceApplicationId) {
+        await ddb.send(
+          new PutCommand({
+            TableName: tableName,
+            Item: {
+              PK: `APP#${String(poolItem.sourceApplicationId)}`,
+              SK: `AUDIT#${now}#pool_invite`,
+              GSI1PK: `ACTOR#${user.userId}`,
+              GSI1SK: `AUDIT#${now}`,
+              entityType: 'AUDIT_TRAIL',
+              applicationId: String(poolItem.sourceApplicationId),
+              actorId: user.userId,
+              actorRole: user.role,
+              action: 'TALENT_POOL_INVITE_SENT',
+              details: { candidateId, jobTitle, emailSent: mailRes.sent },
+              timestamp: now
+            }
+          })
+        );
+      }
+
+      return successResponse({
+        candidateId,
+        companyId,
+        jobTitle,
+        emailSent: mailRes.sent,
+        reason: mailRes.reason
       });
     }
 
