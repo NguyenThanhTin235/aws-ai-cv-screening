@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import '../styles/auth-forms.css';
 import { useAuth } from '../context/AuthContext';
@@ -579,7 +579,7 @@ export const RecruiterRegister: React.FC = () => {
                   required
                   checked={consentTerms}
                   onChange={(e) => setConsentTerms(e.target.checked)}
-                  style={{ accentColor: '#095744', marginTop: '2px', cursor: 'pointer' }}
+                  style={{ accentColor: 'var(--color-primary)', marginTop: '2px', cursor: 'pointer' }}
                 />
                 <span>
                   Tôi cam kết là đại diện tuyển dụng hợp pháp của doanh nghiệp, cam kết tuân thủ{' '}
@@ -596,7 +596,7 @@ export const RecruiterRegister: React.FC = () => {
               style={{
                 width: '100%',
                 height: '48px',
-                backgroundColor: '#095744',
+                backgroundColor: 'var(--color-primary)',
                 color: '#ffffff',
                 border: 'none',
                 borderRadius: '8px',
@@ -620,14 +620,14 @@ export const RecruiterRegister: React.FC = () => {
           {/* Navigation links */}
           <div style={{ marginTop: '24px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
             Doanh nghiệp đã có tài khoản?{' '}
-            <Link to="/login" style={{ fontWeight: '700', color: '#095744', textDecoration: 'none' }}>
+            <Link to="/login" style={{ fontWeight: '700', color: 'var(--color-primary)', textDecoration: 'none' }}>
               Đăng nhập ngay
             </Link>
           </div>
 
           <div style={{ marginTop: '10px', textAlign: 'center', fontSize: '12.5px', color: '#9ca3af' }}>
             Bạn là ứng viên đang tìm việc làm?{' '}
-            <Link to="/register" style={{ fontWeight: '600', color: '#095744', textDecoration: 'none' }}>
+            <Link to="/register" style={{ fontWeight: '600', color: 'var(--color-primary)', textDecoration: 'none' }}>
               Đăng ký tài khoản Ứng viên tại đây
             </Link>
           </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Navbar } from '../components/common/Navbar';
@@ -249,7 +249,7 @@ export const ForgotPassword: React.FC = () => {
                   gap: '6px',
                   fontSize: '12px',
                   fontWeight: step === 'EMAIL' ? '700' : '500',
-                  color: step === 'EMAIL' ? '#095744' : '#6b7280'
+                  color: step === 'EMAIL' ? 'var(--color-primary)' : '#6b7280'
                 }}
               >
                 <span
@@ -257,8 +257,8 @@ export const ForgotPassword: React.FC = () => {
                     width: '22px',
                     height: '22px',
                     borderRadius: '50%',
-                    backgroundColor: step === 'EMAIL' ? '#095744' : '#e6f4ef',
-                    color: step === 'EMAIL' ? '#ffffff' : '#095744',
+                    backgroundColor: step === 'EMAIL' ? 'var(--color-primary)' : 'var(--color-primary-light)',
+                    color: step === 'EMAIL' ? '#ffffff' : 'var(--color-primary)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -271,7 +271,7 @@ export const ForgotPassword: React.FC = () => {
                 <span>Email</span>
               </div>
 
-              <div style={{ width: '28px', height: '2px', backgroundColor: step !== 'EMAIL' ? '#095744' : '#e5e7eb' }} />
+              <div style={{ width: '28px', height: '2px', backgroundColor: step !== 'EMAIL' ? 'var(--color-primary)' : '#e5e7eb' }} />
 
               <div
                 style={{
@@ -280,7 +280,7 @@ export const ForgotPassword: React.FC = () => {
                   gap: '6px',
                   fontSize: '12px',
                   fontWeight: step === 'OTP' ? '700' : '500',
-                  color: step === 'OTP' ? '#095744' : '#6b7280'
+                  color: step === 'OTP' ? 'var(--color-primary)' : '#6b7280'
                 }}
               >
                 <span
@@ -288,8 +288,8 @@ export const ForgotPassword: React.FC = () => {
                     width: '22px',
                     height: '22px',
                     borderRadius: '50%',
-                    backgroundColor: step === 'OTP' ? '#095744' : step === 'NEW_PASSWORD' ? '#e6f4ef' : '#f3f4f6',
-                    color: step === 'OTP' ? '#ffffff' : step === 'NEW_PASSWORD' ? '#095744' : '#9ca3af',
+                    backgroundColor: step === 'OTP' ? 'var(--color-primary)' : step === 'NEW_PASSWORD' ? 'var(--color-primary-light)' : '#f3f4f6',
+                    color: step === 'OTP' ? '#ffffff' : step === 'NEW_PASSWORD' ? 'var(--color-primary)' : '#9ca3af',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -302,7 +302,7 @@ export const ForgotPassword: React.FC = () => {
                 <span>Mã OTP</span>
               </div>
 
-              <div style={{ width: '28px', height: '2px', backgroundColor: step === 'NEW_PASSWORD' ? '#095744' : '#e5e7eb' }} />
+              <div style={{ width: '28px', height: '2px', backgroundColor: step === 'NEW_PASSWORD' ? 'var(--color-primary)' : '#e5e7eb' }} />
 
               <div
                 style={{
@@ -311,7 +311,7 @@ export const ForgotPassword: React.FC = () => {
                   gap: '6px',
                   fontSize: '12px',
                   fontWeight: step === 'NEW_PASSWORD' ? '700' : '500',
-                  color: step === 'NEW_PASSWORD' ? '#095744' : '#6b7280'
+                  color: step === 'NEW_PASSWORD' ? 'var(--color-primary)' : '#6b7280'
                 }}
               >
                 <span
@@ -319,7 +319,7 @@ export const ForgotPassword: React.FC = () => {
                     width: '22px',
                     height: '22px',
                     borderRadius: '50%',
-                    backgroundColor: step === 'NEW_PASSWORD' ? '#095744' : '#f3f4f6',
+                    backgroundColor: step === 'NEW_PASSWORD' ? 'var(--color-primary)' : '#f3f4f6',
                     color: step === 'NEW_PASSWORD' ? '#ffffff' : '#9ca3af',
                     display: 'flex',
                     alignItems: 'center',
@@ -358,8 +358,8 @@ export const ForgotPassword: React.FC = () => {
           {successMsg && (
             <div
               style={{
-                backgroundColor: '#e6f4ef',
-                color: '#095744',
+                backgroundColor: 'var(--color-primary-light)',
+                color: 'var(--color-primary)',
                 padding: '11px 14px',
                 borderRadius: '8px',
                 fontSize: '13px',
@@ -370,7 +370,7 @@ export const ForgotPassword: React.FC = () => {
                 border: '1px solid #b7e2d4'
               }}
             >
-              <CheckIcon size={16} color="#095744" />
+              <CheckIcon size={16} color="var(--color-primary)" />
               <span>{successMsg}</span>
             </div>
           )}
@@ -384,17 +384,17 @@ export const ForgotPassword: React.FC = () => {
                     width: '56px',
                     height: '56px',
                     borderRadius: '50%',
-                    backgroundColor: '#e6f4ef',
+                    backgroundColor: 'var(--color-primary-light)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     margin: '0 auto 16px',
-                    color: '#095744'
+                    color: 'var(--color-primary)'
                   }}
                 >
-                  <LockIcon size={26} color="#095744" />
+                  <LockIcon size={26} color="var(--color-primary)" />
                 </div>
-                <h1 style={{ fontSize: '22px', fontWeight: '800', color: '#003e2f', margin: '0 0 6px 0', letterSpacing: '-0.02em' }}>
+                <h1 style={{ fontSize: '22px', fontWeight: '800', color: 'var(--color-primary)', margin: '0 0 6px 0', letterSpacing: '-0.02em' }}>
                   Quên mật khẩu?
                 </h1>
                 <p style={{ fontSize: '13.5px', color: '#6b7280', margin: 0, lineHeight: 1.5 }}>
@@ -454,7 +454,7 @@ export const ForgotPassword: React.FC = () => {
                     gap: '8px'
                   }}
                 >
-                  <ShieldIcon size={14} color="#095744" style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <ShieldIcon size={14} color="var(--color-primary)" style={{ flexShrink: 0, marginTop: '2px' }} />
                   <span>
                     Bảo mật theo chuẩn <strong>AWS Cognito</strong>. Mã xác thực chỉ có hiệu lực trong 5 phút và chỉ được gửi tới đúng email của bạn.
                   </span>
@@ -466,7 +466,7 @@ export const ForgotPassword: React.FC = () => {
                   style={{
                     width: '100%',
                     height: '46px',
-                    backgroundColor: '#095744',
+                    backgroundColor: 'var(--color-primary)',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '6px',
@@ -488,7 +488,7 @@ export const ForgotPassword: React.FC = () => {
 
               <div style={{ marginTop: '24px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
                 Nhớ mật khẩu rồi?{' '}
-                <Link to="/login" style={{ color: '#095744', fontWeight: '700', textDecoration: 'none' }}>
+                <Link to="/login" style={{ color: 'var(--color-primary)', fontWeight: '700', textDecoration: 'none' }}>
                   Đăng nhập ngay
                 </Link>
               </div>
@@ -504,17 +504,17 @@ export const ForgotPassword: React.FC = () => {
                     width: '56px',
                     height: '56px',
                     borderRadius: '50%',
-                    backgroundColor: '#e6f4ef',
+                    backgroundColor: 'var(--color-primary-light)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     margin: '0 auto 16px',
-                    color: '#095744'
+                    color: 'var(--color-primary)'
                   }}
                 >
-                  <ShieldIcon size={26} color="#095744" />
+                  <ShieldIcon size={26} color="var(--color-primary)" />
                 </div>
-                <h1 style={{ fontSize: '22px', fontWeight: '800', color: '#003e2f', margin: '0 0 6px 0', letterSpacing: '-0.02em' }}>
+                <h1 style={{ fontSize: '22px', fontWeight: '800', color: 'var(--color-primary)', margin: '0 0 6px 0', letterSpacing: '-0.02em' }}>
                   Xác thực mã OTP
                 </h1>
                 <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 12px 0' }}>
@@ -532,11 +532,11 @@ export const ForgotPassword: React.FC = () => {
                     borderRadius: '20px',
                     fontSize: '13.5px',
                     fontWeight: '600',
-                    color: '#095744',
+                    color: 'var(--color-primary)',
                     border: '1px solid #e5e7eb'
                   }}
                 >
-                  <MailIcon size={14} color="#095744" />
+                  <MailIcon size={14} color="var(--color-primary)" />
                   <span>{email}</span>
                 </div>
               </div>
@@ -555,14 +555,14 @@ export const ForgotPassword: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#4b5563', fontWeight: '600' }}>
-                  <SparklesIcon size={13} color="#095744" />
+                  <SparklesIcon size={13} color="var(--color-primary)" />
                   <span>Amazon SES OTP:</span>
                 </div>
                 <button
                   type="button"
                   onClick={handleQuickFill}
                   style={{
-                    backgroundColor: '#095744',
+                    backgroundColor: 'var(--color-primary)',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '4px',
@@ -606,9 +606,9 @@ export const ForgotPassword: React.FC = () => {
                         textAlign: 'center',
                         fontSize: '22px',
                         fontWeight: '700',
-                        color: '#003e2f',
+                        color: 'var(--color-primary)',
                         backgroundColor: '#ffffff',
-                        border: digit ? '2px solid #095744' : '1.5px solid #d1d5db',
+                        border: digit ? '2px solid var(--color-primary)' : '1.5px solid #d1d5db',
                         borderRadius: '8px',
                         outline: 'none',
                         boxShadow: digit ? '0 0 0 3px rgba(9, 87, 68, 0.12)' : 'none',
@@ -629,7 +629,7 @@ export const ForgotPassword: React.FC = () => {
                   style={{
                     width: '100%',
                     height: '46px',
-                    backgroundColor: '#095744',
+                    backgroundColor: 'var(--color-primary)',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '6px',
@@ -652,7 +652,7 @@ export const ForgotPassword: React.FC = () => {
               <div style={{ textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
                 {countdown > 0 ? (
                   <span>
-                    Chưa nhận được mã? Gửi lại sau <strong style={{ color: '#095744' }}>({countdown}s)</strong>
+                    Chưa nhận được mã? Gửi lại sau <strong style={{ color: 'var(--color-primary)' }}>({countdown}s)</strong>
                   </span>
                 ) : (
                   <button
@@ -662,7 +662,7 @@ export const ForgotPassword: React.FC = () => {
                     style={{
                       background: 'none',
                       border: 'none',
-                      color: '#095744',
+                      color: 'var(--color-primary)',
                       fontWeight: '700',
                       cursor: 'pointer',
                       fontSize: '13px',
@@ -701,17 +701,17 @@ export const ForgotPassword: React.FC = () => {
                     width: '56px',
                     height: '56px',
                     borderRadius: '50%',
-                    backgroundColor: '#e6f4ef',
+                    backgroundColor: 'var(--color-primary-light)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     margin: '0 auto 16px',
-                    color: '#095744'
+                    color: 'var(--color-primary)'
                   }}
                 >
-                  <LockIcon size={26} color="#095744" />
+                  <LockIcon size={26} color="var(--color-primary)" />
                 </div>
-                <h1 style={{ fontSize: '22px', fontWeight: '800', color: '#003e2f', margin: '0 0 6px 0', letterSpacing: '-0.02em' }}>
+                <h1 style={{ fontSize: '22px', fontWeight: '800', color: 'var(--color-primary)', margin: '0 0 6px 0', letterSpacing: '-0.02em' }}>
                   Tạo mật khẩu mới
                 </h1>
                 <p style={{ fontSize: '13.5px', color: '#6b7280', margin: 0 }}>
@@ -840,7 +840,7 @@ export const ForgotPassword: React.FC = () => {
                   style={{
                     width: '100%',
                     height: '46px',
-                    backgroundColor: '#095744',
+                    backgroundColor: 'var(--color-primary)',
                     color: '#ffffff',
                     border: 'none',
                     borderRadius: '6px',
@@ -869,19 +869,19 @@ export const ForgotPassword: React.FC = () => {
                   width: '64px',
                   height: '64px',
                   borderRadius: '50%',
-                  backgroundColor: '#e6f4ef',
+                  backgroundColor: 'var(--color-primary-light)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   margin: '0 auto 20px',
-                  color: '#095744',
+                  color: 'var(--color-primary)',
                   border: '2px solid #a3dcce'
                 }}
               >
-                <CheckIcon size={32} color="#095744" />
+                <CheckIcon size={32} color="var(--color-primary)" />
               </div>
 
-              <h1 style={{ fontSize: '23px', fontWeight: '800', color: '#003e2f', margin: '0 0 8px 0', letterSpacing: '-0.02em' }}>
+              <h1 style={{ fontSize: '23px', fontWeight: '800', color: 'var(--color-primary)', margin: '0 0 8px 0', letterSpacing: '-0.02em' }}>
                 Đặt lại mật khẩu thành công!
               </h1>
 
@@ -895,7 +895,7 @@ export const ForgotPassword: React.FC = () => {
                 style={{
                   width: '100%',
                   height: '46px',
-                  backgroundColor: '#095744',
+                  backgroundColor: 'var(--color-primary)',
                   color: '#ffffff',
                   border: 'none',
                   borderRadius: '6px',

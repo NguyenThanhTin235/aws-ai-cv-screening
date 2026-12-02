@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { getJobById, ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { useAuth } from '../context/AuthContext';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
+import { AppDialogModal } from '../components/common/AppDialogModal';
 import '../styles/job-detail.css';
 import {
   MapPinIcon,
@@ -27,6 +28,7 @@ export const JobDetail: React.FC = () => {
   const initialStaticJob = id ? getJobById(id) : undefined;
   const [job, setJob] = useState<DetailedJob | undefined>(initialStaticJob);
   const [loadingJob, setLoadingJob] = useState<boolean>(!initialStaticJob && Boolean(id));
+  const [roleAlertMessage, setRoleAlertMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -253,7 +255,9 @@ export const JobDetail: React.FC = () => {
       return;
     }
     if (role !== 'candidate') {
-      alert(`Tài khoản của bạn là ${role}. Vui lòng đăng nhập với tài khoản Ứng viên để nộp hồ sơ!`);
+      setRoleAlertMessage(
+        `Tài khoản của bạn hiện có vai trò ${role}. Vui lòng đăng nhập với tài khoản Ứng viên để nộp hồ sơ.`
+      );
       return;
     }
     setIsApplyModalOpen(true);
@@ -454,27 +458,45 @@ export const JobDetail: React.FC = () => {
 
         {/* Header Actions */}
         <div className="jd-header-actions">
-          {isAuthenticated && role === 'candidate' && isApplied ? (
-            <button
-              type="button"
-              className="jd-btn-apply jd-btn-applied"
-              disabled
-              title="Bạn đã nộp hồ sơ ứng tuyển cho vị trí này"
+          {isAuthenticated && role !== 'candidate' ? (
+            <div
+              style={{
+                padding: '9px 14px',
+                borderRadius: '8px',
+                backgroundColor: '#f1f5f9',
+                color: '#475569',
+                fontSize: '13px',
+                fontWeight: 600,
+                border: '1px solid #cbd5e1'
+              }}
             >
-              Đã ứng tuyển
-            </button>
+              Chế độ xem {role === 'recruiter' ? 'Nhà tuyển dụng' : 'Quản trị viên'} (không thể ứng tuyển)
+            </div>
           ) : (
-            <button type="button" className="jd-btn-apply" onClick={handleApplyClick}>
-              Ứng tuyển ngay
-            </button>
+            <>
+              {isAuthenticated && role === 'candidate' && isApplied ? (
+                <button
+                  type="button"
+                  className="jd-btn-apply jd-btn-applied"
+                  disabled
+                  title="Bạn đã nộp hồ sơ ứng tuyển cho vị trí này"
+                >
+                  Đã ứng tuyển
+                </button>
+              ) : (
+                <button type="button" className="jd-btn-apply" onClick={handleApplyClick}>
+                  Ứng tuyển ngay
+                </button>
+              )}
+              <button
+                type="button"
+                className={`jd-btn-bookmark ${isAuthenticated && role === 'candidate' && isBookmarked ? 'active' : ''}`}
+                onClick={handleToggleBookmark}
+              >
+                <span>{isAuthenticated && role === 'candidate' && isBookmarked ? 'Đã lưu việc làm' : 'Lưu tin'}</span>
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className={`jd-btn-bookmark ${isAuthenticated && role === 'candidate' && isBookmarked ? 'active' : ''}`}
-            onClick={handleToggleBookmark}
-          >
-            <span>{isAuthenticated && role === 'candidate' && isBookmarked ? 'Đã lưu việc làm' : 'Lưu tin'}</span>
-          </button>
         </div>
       </header>
 
@@ -537,7 +559,7 @@ export const JobDetail: React.FC = () => {
               {job.rawLocation?.fullAddress || job.location}
             </p>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' }}>
-              <span className="jd-skill-badge" style={{ fontSize: '12px', color: '#095744', backgroundColor: '#e6f4ea' }}>
+              <span className="jd-skill-badge" style={{ fontSize: '12px', color: 'var(--color-primary)', backgroundColor: '#e6f4ea' }}>
                 {job.rawLocation?.province || 'Toàn quốc'}
               </span>
               {job.rawLocation?.district && (
@@ -613,7 +635,7 @@ export const JobDetail: React.FC = () => {
               </div>
               <div className="jd-company-profile-row">
                 <span style={{ color: 'var(--color-outline)' }}>Trạng thái xác thực</span>
-                <span style={{ color: '#095744', fontWeight: '700' }}>ĐÃ THẨM ĐỊNH</span>
+                <span style={{ color: 'var(--color-primary)', fontWeight: '700' }}>ĐÃ THẨM ĐỊNH</span>
               </div>
               <div className="jd-company-profile-row">
                 <span style={{ color: 'var(--color-outline)' }}>Lĩnh vực</span>
@@ -694,8 +716,8 @@ export const JobDetail: React.FC = () => {
                     width: '48px',
                     height: '48px',
                     borderRadius: '50%',
-                    backgroundColor: '#d1fae5',
-                    color: '#095744',
+                    backgroundColor: 'var(--color-primary-light)',
+                    color: 'var(--color-primary)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -704,7 +726,7 @@ export const JobDetail: React.FC = () => {
                 >
                   <CheckIcon size={24} />
                 </div>
-                <h4 style={{ fontSize: '16px', fontWeight: '700', color: '#095744', marginBottom: '6px' }}>
+                <h4 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-primary)', marginBottom: '6px' }}>
                   Nộp đơn thành công!
                 </h4>
                 <p style={{ fontSize: '13px', color: 'var(--color-outline)' }}>
@@ -743,8 +765,8 @@ export const JobDetail: React.FC = () => {
                         gap: '10px',
                         padding: '10px 12px',
                         borderRadius: '6px',
-                        border: cvOption === 'profile' ? '1.5px solid #095744' : '1px solid #e5e7eb',
-                        backgroundColor: cvOption === 'profile' ? '#f0fdf4' : '#ffffff',
+                        border: cvOption === 'profile' ? '1.5px solid var(--color-primary)' : '1px solid #e5e7eb',
+                        backgroundColor: cvOption === 'profile' ? 'var(--color-primary-light)' : '#ffffff',
                         cursor: 'pointer'
                       }}
                     >
@@ -756,7 +778,7 @@ export const JobDetail: React.FC = () => {
                           setCvOption('profile');
                           setCvError(null);
                         }}
-                        style={{ accentColor: '#095744' }}
+                        style={{ accentColor: 'var(--color-primary)' }}
                       />
                       <div>
                         <div style={{ fontSize: '13px', fontWeight: '600', color: '#111827' }}>
@@ -775,8 +797,8 @@ export const JobDetail: React.FC = () => {
                         gap: '10px',
                         padding: '10px 12px',
                         borderRadius: '6px',
-                        border: cvOption === 'upload' ? '1.5px solid #095744' : '1px solid #e5e7eb',
-                        backgroundColor: cvOption === 'upload' ? '#f0fdf4' : '#ffffff',
+                        border: cvOption === 'upload' ? '1.5px solid var(--color-primary)' : '1px solid #e5e7eb',
+                        backgroundColor: cvOption === 'upload' ? 'var(--color-primary-light)' : '#ffffff',
                         cursor: 'pointer'
                       }}
                     >
@@ -785,7 +807,7 @@ export const JobDetail: React.FC = () => {
                         name="cvOption"
                         checked={cvOption === 'upload'}
                         onChange={() => setCvOption('upload')}
-                        style={{ accentColor: '#095744' }}
+                        style={{ accentColor: 'var(--color-primary)' }}
                       />
                       <div>
                         <div style={{ fontSize: '13px', fontWeight: '600', color: '#111827' }}>
@@ -804,11 +826,11 @@ export const JobDetail: React.FC = () => {
                   <div style={{ marginBottom: '18px' }}>
                     <div
                       style={{
-                        border: cvError ? '1.5px dashed #dc2626' : uploadedFile ? '1.5px solid #095744' : '1.5px dashed #cbd5e1',
+                        border: cvError ? '1.5px dashed #dc2626' : uploadedFile ? '1.5px solid var(--color-primary)' : '1.5px dashed #cbd5e1',
                         borderRadius: '8px',
                         padding: '16px',
                         textAlign: 'center',
-                        backgroundColor: cvError ? '#fef2f2' : uploadedFile ? '#f0fdf4' : '#f8fafc',
+                        backgroundColor: cvError ? '#fef2f2' : uploadedFile ? 'var(--color-primary-light)' : '#f8fafc',
                         position: 'relative'
                       }}
                     >
@@ -827,8 +849,8 @@ export const JobDetail: React.FC = () => {
                       />
                       <div style={{ pointerEvents: 'none' }}>
                         {uploadedFile ? (
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: '#095744', fontWeight: '600', fontSize: '13px' }}>
-                            <FileTextIcon size={18} color="#095744" />
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--color-primary)', fontWeight: '600', fontSize: '13px' }}>
+                            <FileTextIcon size={18} color="var(--color-primary)" />
                             <span>{uploadedFile.name} ({(uploadedFile.size / 1024 / 1024).toFixed(2)} MB)</span>
                           </div>
                         ) : (
@@ -932,6 +954,16 @@ export const JobDetail: React.FC = () => {
           </div>
         </div>
       )}
+
+      <AppDialogModal
+        isOpen={Boolean(roleAlertMessage)}
+        mode="alert"
+        title="Không thể nộp hồ sơ"
+        message={roleAlertMessage || ''}
+        confirmLabel="Đã hiểu"
+        onConfirm={() => setRoleAlertMessage(null)}
+        onCancel={() => setRoleAlertMessage(null)}
+      />
     </div>
   );
 };

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import type { DsrRequestItem } from '../../types';
+import { formatDsrStatus } from '../../utils/viLabels';
+import { AppDialogModal } from '../../components/common/AppDialogModal';
 
 export const DsrComplianceManager: React.FC = () => {
   const [requests, setRequests] = useState<DsrRequestItem[]>([]);
@@ -9,6 +11,7 @@ export const DsrComplianceManager: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmApprove, setConfirmApprove] = useState<DsrRequestItem | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<DsrRequestItem | null>(null);
 
   const loadRequests = useCallback(async () => {
     setLoading(true);
@@ -46,15 +49,19 @@ export const DsrComplianceManager: React.FC = () => {
     }
   };
 
-  const handleReject = async (req: DsrRequestItem) => {
-    const reason = window.prompt('Nhập lý do từ chối yêu cầu DSR:', 'Không đủ điều kiện xóa theo quy định lưu trữ.');
-    if (!reason) return;
-    setBusyId(req.requestId);
+  const handleReject = (req: DsrRequestItem) => {
+    setRejectTarget(req);
+  };
+
+  const handleConfirmReject = async (reason?: string) => {
+    if (!rejectTarget || !reason) return;
+    setBusyId(rejectTarget.requestId);
     setNotice(null);
     setError(null);
     try {
-      await api.rejectDsrRequest(req.requestId, reason);
-      setNotice(`Đã từ chối yêu cầu ${req.requestId}.`);
+      await api.rejectDsrRequest(rejectTarget.requestId, reason);
+      setNotice(`Đã từ chối yêu cầu ${rejectTarget.requestId}.`);
+      setRejectTarget(null);
       await loadRequests();
     } catch (err: any) {
       setError(err?.message || 'Không thể từ chối yêu cầu DSR.');
@@ -71,9 +78,9 @@ export const DsrComplianceManager: React.FC = () => {
     <div>
       <div className="ad-header">
         <div>
-          <h1 className="ad-title">Quản lý và Phê duyệt Yêu cầu DSR</h1>
+          <h1 className="ad-title">Quản lý và Phê duyệt Yêu cầu Xóa dữ liệu</h1>
           <p className="ad-subtitle">
-            Thực thi quyền xóa dữ liệu và ẩn danh hóa (Right to Erasure) theo Nghị định 13/2023/NĐ-CP
+            Thực thi quyền xóa dữ liệu và ẩn danh hóa cá nhân theo Nghị định 13/2023/NĐ-CP
           </p>
         </div>
         <button type="button" className="ad-btn" onClick={loadRequests}>
@@ -82,7 +89,7 @@ export const DsrComplianceManager: React.FC = () => {
       </div>
 
       {notice && (
-        <div className="ad-card" style={{ marginBottom: '16px', borderColor: '#095744', color: '#095744' }}>
+        <div className="ad-card" style={{ marginBottom: '16px', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}>
           {notice}
         </div>
       )}
@@ -99,7 +106,7 @@ export const DsrComplianceManager: React.FC = () => {
         </div>
         <div className="ad-card">
           <div className="ad-stat-label">Đã ẩn danh hóa</div>
-          <div className="ad-stat-value" style={{ color: '#095744' }}>{completedCount}</div>
+          <div className="ad-stat-value" style={{ color: 'var(--color-primary)' }}>{completedCount}</div>
         </div>
         <div className="ad-card">
           <div className="ad-stat-label">Đã từ chối</div>
@@ -148,7 +155,7 @@ export const DsrComplianceManager: React.FC = () => {
                           : 'ad-badge-muted'
                       }`}
                     >
-                      {r.status}
+                      {formatDsrStatus(r.status)}
                     </span>
                   </td>
                   <td>
@@ -174,7 +181,7 @@ export const DsrComplianceManager: React.FC = () => {
                     ) : (
                       <span style={{ fontSize: '12px', color: '#64748b' }}>
                         {r.summary
-                          ? `S3: ${r.summary.deletedS3Objects} · App: ${r.summary.anonymizedApplications}`
+                          ? `Tệp S3 đã xóa: ${r.summary.deletedS3Objects} · Hồ sơ đã ẩn danh: ${r.summary.anonymizedApplications}`
                           : r.rejectionReason || 'Đã xử lý'}
                       </span>
                     )}
@@ -190,16 +197,16 @@ export const DsrComplianceManager: React.FC = () => {
         <div className="ad-modal-backdrop" role="dialog" aria-modal="true">
           <div className="ad-modal">
             <h2 style={{ margin: '0 0 10px 0', fontSize: '18px', color: '#991b1b' }}>
-              Xác nhận Phê duyệt Xóa và Ẩn danh hóa DSR
+              Xác nhận Phê duyệt Xóa và Ẩn danh hóa Dữ liệu
             </h2>
             <p style={{ fontSize: '13.5px', color: '#334155', lineHeight: 1.5 }}>
               Yêu cầu <strong>{confirmApprove.requestId}</strong> của tài khoản{' '}
               <strong>{confirmApprove.userEmail}</strong> sẽ thực thi vĩnh viễn các thao tác sau:
             </p>
             <ul style={{ fontSize: '13px', color: '#334155', lineHeight: 1.6 }}>
-              <li>Xóa vĩnh viễn toàn bộ tệp CV PDF và bản văn bản đã khử PII trên Amazon S3.</li>
-              <li>Ẩn danh hóa toàn bộ hồ sơ ứng tuyển trên DynamoDB thành ANONYMIZED_USER.</li>
-              <li>Gỡ khỏi tất cả Kho tài năng (Talent Pool) và vô hiệu hóa tài khoản trên Amazon Cognito.</li>
+              <li>Xóa vĩnh viễn toàn bộ tệp CV PDF và bản văn bản đã khử dữ liệu định danh trên hệ thống lưu trữ S3.</li>
+              <li>Ẩn danh hóa toàn bộ hồ sơ ứng tuyển trên cơ sở dữ liệu thành người dùng ẩn danh.</li>
+              <li>Gỡ khỏi tất cả Kho tài năng và vô hiệu hóa tài khoản đăng nhập.</li>
             </ul>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px' }}>
               <button
@@ -222,6 +229,25 @@ export const DsrComplianceManager: React.FC = () => {
           </div>
         </div>
       )}
+
+      <AppDialogModal
+        isOpen={Boolean(rejectTarget)}
+        mode="prompt"
+        title="Từ chối yêu cầu DSR"
+        message={
+          rejectTarget
+            ? `Nhập lý do từ chối yêu cầu ${rejectTarget.requestId} của tài khoản ${rejectTarget.userEmail}.`
+            : ''
+        }
+        inputLabel="Lý do từ chối"
+        defaultValue="Không đủ điều kiện xóa theo quy định lưu trữ."
+        confirmLabel="Xác nhận từ chối"
+        cancelLabel="Hủy"
+        danger
+        loading={busyId !== null}
+        onConfirm={handleConfirmReject}
+        onCancel={() => setRejectTarget(null)}
+      />
     </div>
   );
 };

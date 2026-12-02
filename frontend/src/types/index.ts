@@ -164,12 +164,13 @@ export interface RediscoveryCandidate {
 }
 
 export interface WsApplicationStatusEvent {
-  type: 'APPLICATION_AI_STATUS';
-  applicationId: string;
+  type: 'APPLICATION_AI_STATUS' | 'NOTIFICATION_CREATED';
+  applicationId?: string;
   jobId?: string;
-  aiStatus: AiStatus;
+  aiStatus?: AiStatus;
   aiScore?: number;
   matchLevel?: MatchLevel;
+  notification?: NotificationItem;
   at: string;
 }
 
@@ -286,9 +287,23 @@ export interface AdminModerationJob {
   title: string;
   companyName: string;
   level?: string;
+  workplaceType?: string;
+  employmentType?: string;
+  location?: string | { city?: string; province?: string; address?: string; fullAddress?: string };
+  salary?:
+    | string
+    | { currency?: string; unit?: string; min?: number; max?: number; isNegotiable?: boolean; salaryText?: string };
+  experience?: string | { experienceText?: string; yearsMin?: number; yearsMax?: number };
+  skills?: Array<string | { name?: string; label?: string }>;
+  description?: string;
+  requirements?: Array<string | { text?: string; description?: string }>;
+  benefits?: Array<string | { text?: string; title?: string }>;
   status: string;
   moderationStatus?: string;
+  moderationReason?: string;
   createdAt?: string;
+  updatedAt?: string;
+  moderatedAt?: string;
 }
 
 export interface AdminModerationCompany {
@@ -306,6 +321,103 @@ export interface DlqMessageItem {
   receiptHandle: string;
   body: string;
   attributes?: Record<string, string>;
+}
+
+export interface SiteThemeConfig {
+  primaryColor: string;
+  accentColor: string;
+  surfaceColor: string;
+  fontFamily: string;
+  baseFontSize: number;
+  headingScale: number;
+}
+
+export interface SiteMaintenanceConfig {
+  enabled: boolean;
+  title: string;
+  message: string;
+  expectedEndAt?: string;
+  contactEmail: string;
+}
+
+export interface SiteConfigData {
+  theme: SiteThemeConfig;
+  maintenance: SiteMaintenanceConfig;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
+export interface CmsContactData {
+  pageKey?: string;
+  title: string;
+  subtitle: string;
+  companyName: string;
+  email: string;
+  hotline: string;
+  address: string;
+  workingHours: string;
+  responseSla: string;
+  note?: string;
+  updatedAt?: string;
+}
+
+export type CmsArticleCategory = 'BLOG' | 'HANDBOOK';
+
+export interface CmsArticleItem {
+  articleId: string;
+  category: CmsArticleCategory;
+  title: string;
+  slug: string;
+  summary: string;
+  content: string;
+  tags: string[];
+  status: 'PUBLISHED' | 'SCHEDULED' | 'DRAFT';
+  publishAt?: string;
+  viewCount?: number;
+  authorName: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type NotificationCategory = 'APPLICATION' | 'INTERVIEW' | 'JOB_MODERATION' | 'SYSTEM';
+
+export type NotificationSeverity = 'INFO' | 'SUCCESS' | 'WARNING' | 'CRITICAL';
+
+export interface NotificationItem {
+  notificationId: string;
+  recipientUserId?: string;
+  recipientRole?: 'candidate' | 'recruiter' | 'admin';
+  eventType: string;
+  category: NotificationCategory;
+  severity: NotificationSeverity;
+  title: string;
+  summary: string;
+  body: string;
+  metadata?: Record<string, unknown>;
+  isRead: boolean;
+  readAt?: string;
+  emailStatus?: string;
+  emailMessageId?: string;
+  emailError?: string;
+  createdAt: string;
+}
+
+export interface NotificationPreferences {
+  emailEnabled: boolean;
+  inAppEnabled: boolean;
+  channels: {
+    applicationUpdates: boolean;
+    interviewAlerts: boolean;
+    jobModeration: boolean;
+    systemAlerts: boolean;
+  };
+  updatedAt?: string;
+}
+
+export interface NotificationsListResponse {
+  items: NotificationItem[];
+  unreadCount: number;
+  nextCursor: string | null;
 }
 
 

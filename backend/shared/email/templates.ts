@@ -139,3 +139,46 @@ export function buildTalentPoolInviteEmail(params: {
   const text = `Xin chao ${name},\n${company} moi ban ung tuyen vi tri ${job} tu Kho tai nang doanh nghiep.`;
   return { subject, html, text };
 }
+
+export function buildSystemNotificationEmail(params: {
+  recipientName?: string;
+  title: string;
+  summary: string;
+  body: string;
+  categoryLabel: string;
+  actionUrl?: string;
+  details?: Array<{ label: string; value: string }>;
+}): EmailTemplateOutput {
+  const recipient = params.recipientName || 'Quý khách';
+  const subject = `[CloudJob] ${params.title}`;
+  const detailsHtml =
+    Array.isArray(params.details) && params.details.length > 0
+      ? `<div style="margin:16px 0;padding:14px 16px;background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">
+          ${params.details
+            .map(
+              (d) =>
+                `<div style="margin:4px 0;font-size:13px;"><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(
+                  d.value
+                )}</div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+  const actionHtml = params.actionUrl
+    ? `<p style="margin-top:18px;">Truy cập hệ thống CloudJob tại đường dẫn: <strong>${escapeHtml(
+        params.actionUrl
+      )}</strong></p>`
+    : '';
+
+  const html = wrapLayout(
+    subject,
+    params.categoryLabel,
+    `<p>Xin chào <strong>${escapeHtml(recipient)}</strong>,</p>
+     <p style="font-weight:600;color:#0F172A;">${escapeHtml(params.summary)}</p>
+     <p style="white-space:pre-line;">${escapeHtml(params.body)}</p>
+     ${detailsHtml}
+     ${actionHtml}`
+  );
+  const text = `Xin chao ${recipient},\n${params.title}\n${params.summary}\n${params.body}`;
+  return { subject, html, text };
+}

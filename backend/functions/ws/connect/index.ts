@@ -46,8 +46,8 @@ export const handler = async (
     }
 
     const companyId = typeof payload['custom:company_id'] === 'string' ? payload['custom:company_id'] : '';
-    const gsi2Pk = role === 'recruiter' && companyId ? `WSCOMP#${companyId}` : `WSUSER#${userId}`;
     const nowSec = Math.floor(Date.now() / 1000);
+    const connectedAt = new Date().toISOString();
 
     await docClient.send(
       new PutCommand({
@@ -55,18 +55,39 @@ export const handler = async (
         Item: {
           PK: `WSCONN#${connectionId}`,
           SK: 'METADATA',
-          GSI2PK: gsi2Pk,
+          GSI2PK: `WSUSER#${userId}`,
           GSI2SK: `CONN#${connectionId}`,
           entityType: 'WS_CONNECTION',
           connectionId,
           userId,
           role,
           companyId,
-          connectedAt: new Date().toISOString(),
+          connectedAt,
           expire_at: nowSec + 4 * 3600 // 4h TTL
         }
       })
     );
+
+    if (role === 'recruiter' && companyId) {
+      await docClient.send(
+        new PutCommand({
+          TableName: TABLE_NAME,
+          Item: {
+            PK: `WSCONN_COMP#${connectionId}`,
+            SK: 'METADATA',
+            GSI2PK: `WSCOMP#${companyId}`,
+            GSI2SK: `CONN#${connectionId}`,
+            entityType: 'WS_CONNECTION',
+            connectionId,
+            userId,
+            role,
+            companyId,
+            connectedAt,
+            expire_at: nowSec + 4 * 3600
+          }
+        })
+      );
+    }
 
     return { statusCode: 200, body: 'Connected' };
   } catch (err) {

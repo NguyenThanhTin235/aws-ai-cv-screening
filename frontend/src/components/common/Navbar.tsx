@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import '../../styles/navbar.css';
 import { useAuth } from '../../context/AuthContext';
-import { useRealtime } from '../../context/RealtimeContext';
+import { useNotifications } from '../../context/NotificationContext';
 import { UserRole } from '../../types';
 import {
   BrainIcon,
@@ -25,7 +25,7 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
   const { user, role, isAuthenticated, logout } = useAuth();
-  const { subscribe } = useRealtime();
+  const { notifications, unreadCount, openNotification, markAllRead } = useNotifications();
   const navigate = useNavigate();
   const location = useLocation();
   const isAuthPage =
@@ -35,26 +35,17 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
     hideAuthButtons;
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; at: string; read: boolean }>>([]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isJobMenuOpen, setIsJobMenuOpen] = useState(true);
   const [isCvMenuOpen, setIsCvMenuOpen] = useState(true);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    return subscribe((ev) => {
-      const scoreText = typeof ev.aiScore === 'number' ? ` (${ev.aiScore}/100)` : '';
-      const entry = {
-        id: `${ev.applicationId}-${ev.at}`,
-        text: `Hồ sơ ${ev.applicationId}: ${ev.aiStatus}${scoreText}`,
-        at: ev.at,
-        read: false
-      };
-      setNotifications((prev) => [entry, ...prev].slice(0, 10));
-    });
-  }, [subscribe]);
-
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const notificationsCenterUrl =
+    role === 'recruiter'
+      ? '/recruiter/notifications'
+      : role === 'admin'
+        ? '/admin/notifications'
+        : '/candidate?tab=notifications';
 
   const numericId = React.useMemo(() => {
     if (!user) return '10729635';
@@ -131,15 +122,15 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
           </Link>
 
           <Link
-            to="/tuyen-dung"
+            to={role === 'recruiter' ? '/recruiter' : '/tuyen-dung'}
             style={{
               height: '100%',
               display: 'flex',
               alignItems: 'center',
               fontSize: '14px',
-              fontWeight: location.pathname === '/tuyen-dung' ? '700' : '500',
-              color: location.pathname === '/tuyen-dung' ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)',
-              borderBottom: location.pathname === '/tuyen-dung' ? '2px solid var(--color-primary-container)' : '2px solid transparent',
+              fontWeight: (role === 'recruiter' ? location.pathname.startsWith('/recruiter') : location.pathname === '/tuyen-dung') ? '700' : '500',
+              color: (role === 'recruiter' ? location.pathname.startsWith('/recruiter') : location.pathname === '/tuyen-dung') ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)',
+              borderBottom: (role === 'recruiter' ? location.pathname.startsWith('/recruiter') : location.pathname === '/tuyen-dung') ? '2px solid var(--color-primary-container)' : '2px solid transparent',
               textDecoration: 'none',
               transition: 'all 0.15s ease'
             }}
@@ -147,8 +138,8 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
             Tuyển dụng
           </Link>
 
-          <a
-            href="#cam-nang"
+          <Link
+            to="/cam-nang"
             style={{
               height: '100%',
               display: 'flex',
@@ -162,10 +153,10 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
             }}
           >
             Cẩm nang
-          </a>
+          </Link>
 
-          <a
-            href="#blog"
+          <Link
+            to="/blog"
             style={{
               height: '100%',
               display: 'flex',
@@ -179,10 +170,10 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
             }}
           >
             Blog
-          </a>
+          </Link>
 
-          <a
-            href="#lien-he"
+          <Link
+            to="/lien-he"
             style={{
               height: '100%',
               display: 'flex',
@@ -196,7 +187,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
             }}
           >
             Liên hệ
-          </a>
+          </Link>
         </nav>
 
         {/* Right Action Icons & User Dropdown */}
@@ -280,12 +271,12 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                      <strong style={{ fontSize: '13px' }}>Thông báo Real-time</strong>
+                      <strong style={{ fontSize: '13px' }}>Thông báo</strong>
                       {unreadCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))}
-                          style={{ background: 'none', border: 'none', color: '#095744', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                          onClick={() => void markAllRead()}
+                          style={{ background: 'none', border: 'none', color: 'var(--color-primary)', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
                         >
                           Đánh dấu đã đọc
                         </button>
@@ -296,26 +287,46 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
                         Chưa có thông báo mới.
                       </div>
                     ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '220px', overflowY: 'auto' }}>
-                        {notifications.map((n) => (
-                          <div
-                            key={n.id}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '260px', overflowY: 'auto' }}>
+                        {notifications.slice(0, 8).map((n) => (
+                          <button
+                            key={n.notificationId}
+                            type="button"
+                            onClick={() => {
+                              setIsNotifOpen(false);
+                              void openNotification(n);
+                            }}
                             style={{
+                              textAlign: 'left',
+                              border: 'none',
                               fontSize: '12px',
-                              padding: '6px 8px',
+                              padding: '8px',
                               borderRadius: '6px',
-                              backgroundColor: n.read ? '#f8fafc' : '#ecfdf5',
-                              color: '#0f172a'
+                              backgroundColor: n.isRead ? '#f8fafc' : 'var(--color-primary-light)',
+                              color: '#0f172a',
+                              cursor: 'pointer'
                             }}
                           >
-                            <div>{n.text}</div>
-                            <div style={{ fontSize: '11px', color: '#64748b' }}>
-                              {new Date(n.at).toLocaleTimeString('vi-VN')}
+                            <div style={{ fontWeight: n.isRead ? 500 : 700, marginBottom: '2px' }}>{n.title}</div>
+                            <div style={{ fontSize: '11.5px', color: '#475569', marginBottom: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {n.body}
                             </div>
-                          </div>
+                            <div style={{ fontSize: '11px', color: '#64748b' }}>
+                              {new Date(n.createdAt).toLocaleString('vi-VN')}
+                            </div>
+                          </button>
                         ))}
                       </div>
                     )}
+                    <div style={{ borderTop: '1px solid #e2e8f0', marginTop: '8px', paddingTop: '8px', textAlign: 'center' }}>
+                      <Link
+                        to={notificationsCenterUrl}
+                        onClick={() => setIsNotifOpen(false)}
+                        style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-primary)', textDecoration: 'none' }}
+                      >
+                        Xem tất cả thông báo
+                      </Link>
+                    </div>
                   </div>
                 )}
               </div>
@@ -323,7 +334,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               {/* Role-specific Action CTA Button */}
               {role === 'recruiter' ? (
                 <Link
-                  to="/recruiter"
+                  to="/recruiter?create=1"
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -489,80 +500,84 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
 
                     <div style={{ height: '1px', backgroundColor: '#f1f5f9' }} />
 
-                    {/* 2. Quản lý tìm việc Section */}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setIsJobMenuOpen(!isJobMenuOpen)}
-                        className="user-section-header"
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                          <BriefcaseDotIcon size={20} />
-                          <span style={{ fontSize: '14.5px', fontWeight: '700', color: '#1e293b' }}>
-                            Quản lý tìm việc
-                          </span>
-                        </div>
-                        {isJobMenuOpen ? (
-                          <ChevronUpIcon size={18} color="#475569" />
-                        ) : (
-                          <ChevronDownIcon size={18} color="#475569" />
-                        )}
-                      </button>
+                    {role === 'recruiter' ? null : (
+                      <>
+                        {/* 2. Quản lý tìm việc Section */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setIsJobMenuOpen(!isJobMenuOpen)}
+                            className="user-section-header"
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                              <BriefcaseDotIcon size={20} />
+                              <span style={{ fontSize: '14.5px', fontWeight: '700', color: '#1e293b' }}>
+                                Quản lý tìm việc
+                              </span>
+                            </div>
+                            {isJobMenuOpen ? (
+                              <ChevronUpIcon size={18} color="#475569" />
+                            ) : (
+                              <ChevronDownIcon size={18} color="#475569" />
+                            )}
+                          </button>
 
-                      {isJobMenuOpen && (
-                        <div style={{ paddingBottom: '6px' }}>
-                          <Link to="/candidate?tab=saved-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            Việc làm đã lưu
-                          </Link>
-                          <Link to="/candidate?tab=applied-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            Việc làm đã ứng tuyển
-                          </Link>
-                          <Link to="/candidate?tab=matching-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            Việc làm phù hợp với bạn
-                          </Link>
-                          <Link to="/candidate?tab=job-preferences" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            Cài đặt gợi ý việc làm
-                          </Link>
+                          {isJobMenuOpen && (
+                            <div style={{ paddingBottom: '6px' }}>
+                              <Link to="/candidate?tab=saved-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                Việc làm đã lưu
+                              </Link>
+                              <Link to="/candidate?tab=applied-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                Việc làm đã ứng tuyển
+                              </Link>
+                              <Link to="/candidate?tab=matching-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                Việc làm phù hợp với bạn
+                              </Link>
+                              <Link to="/candidate?tab=job-preferences" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                Cài đặt gợi ý việc làm
+                              </Link>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
 
-                    <div style={{ height: '1px', backgroundColor: '#f1f5f9' }} />
+                        <div style={{ height: '1px', backgroundColor: '#f1f5f9' }} />
 
-                    {/* 3. Quản lý CV Section */}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setIsCvMenuOpen(!isCvMenuOpen)}
-                        className="user-section-header"
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                          <CvBadgeIcon size={20} />
-                          <span style={{ fontSize: '14.5px', fontWeight: '700', color: '#1e293b' }}>
-                            Quản lý CV
-                          </span>
+                        {/* 3. Quản lý CV Section */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setIsCvMenuOpen(!isCvMenuOpen)}
+                            className="user-section-header"
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                              <CvBadgeIcon size={20} />
+                              <span style={{ fontSize: '14.5px', fontWeight: '700', color: '#1e293b' }}>
+                                Quản lý CV
+                              </span>
+                            </div>
+                            {isCvMenuOpen ? (
+                              <ChevronUpIcon size={18} color="#475569" />
+                            ) : (
+                              <ChevronDownIcon size={18} color="#475569" />
+                            )}
+                          </button>
+
+                          {isCvMenuOpen && (
+                            <div style={{ paddingBottom: '6px' }}>
+                              <Link to="/candidate?tab=my-cv" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                CV của tôi
+                              </Link>
+                              <Link to="/candidate?tab=applied-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                Nhà tuyển dụng muốn kết nối với bạn
+                              </Link>
+                              <Link to="/candidate?tab=applied-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
+                                Nhà tuyển dụng xem hồ sơ
+                              </Link>
+                            </div>
+                          )}
                         </div>
-                        {isCvMenuOpen ? (
-                          <ChevronUpIcon size={18} color="#475569" />
-                        ) : (
-                          <ChevronDownIcon size={18} color="#475569" />
-                        )}
-                      </button>
-
-                      {isCvMenuOpen && (
-                        <div style={{ paddingBottom: '6px' }}>
-                          <Link to="/candidate?tab=my-cv" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            CV của tôi
-                          </Link>
-                          <Link to="/candidate?tab=applied-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            Nhà tuyển dụng muốn kết nối với bạn
-                          </Link>
-                          <Link to="/candidate?tab=applied-jobs" onClick={() => setIsUserMenuOpen(false)} className="user-menu-item">
-                            Nhà tuyển dụng xem hồ sơ
-                          </Link>
-                        </div>
-                      )}
-                    </div>
+                      </>
+                    )}
 
                     <div style={{ height: '1px', backgroundColor: '#f1f5f9' }} />
 
@@ -693,8 +708,8 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               Việc làm
             </Link>
             <Link
-              to="/tuyen-dung"
-              className={`navbar-mobile-link ${location.pathname === '/tuyen-dung' ? 'active' : ''}`}
+              to={role === 'recruiter' ? '/recruiter' : '/tuyen-dung'}
+              className={`navbar-mobile-link ${(role === 'recruiter' ? location.pathname.startsWith('/recruiter') : location.pathname === '/tuyen-dung') ? 'active' : ''}`}
               onClick={() => setIsMobileMenuOpen(false)}
             >
               Tuyển dụng
@@ -728,7 +743,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
                 to="/tuyen-dung"
                 className="navbar-mobile-link"
                 style={{
-                  backgroundColor: '#0b342b',
+                  backgroundColor: 'var(--color-primary-darker)',
                   color: '#ffffff',
                   justifyContent: 'center',
                   fontWeight: '600'

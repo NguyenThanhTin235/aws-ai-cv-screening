@@ -13,6 +13,8 @@ import { CloudWatchClient, DescribeAlarmsCommand } from '@aws-sdk/client-cloudwa
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import {
   GetCommand,
+  PutCommand,
+  DeleteCommand,
   QueryCommand,
   ScanCommand,
   UpdateCommand
@@ -21,6 +23,7 @@ import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import { requireAuth, assertRole, AuthError } from '../../../shared/tenant-guard.js';
 import { logInfo } from '../../../shared/logger.js';
+import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const CV_QUEUE_URL = process.env.CV_QUEUE_URL || '';
@@ -36,6 +39,117 @@ const defaultSqs = new SQSClient({ region });
 const defaultSfn = new SFNClient({ region });
 const defaultCw = new CloudWatchClient({ region });
 const defaultLambda = new LambdaClient({ region });
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const ALLOWED_FONTS = ['Plus Jakarta Sans', 'Be Vietnam Pro', 'Inter', 'Roboto', 'System UI'] as const;
+
+const DEFAULT_SITE_CONFIG = {
+  theme: {
+    primaryColor: '#095744',
+    accentColor: '#1b6e66',
+    surfaceColor: '#f8fafc',
+    fontFamily: 'Plus Jakarta Sans',
+    baseFontSize: 16,
+    headingScale: 1.0
+  },
+  maintenance: {
+    enabled: false,
+    title: 'Hệ thống đang bảo trì định kỳ',
+    message: 'Chúng tôi đang nâng cấp hệ thống để phục vụ tốt hơn. Vui lòng quay lại sau.',
+    expectedEndAt: '',
+    contactEmail: 'support@cloudjob.vn'
+  }
+};
+
+const DEFAULT_CONTACT_PAGE = {
+  pageKey: 'CONTACT',
+  title: 'Liên hệ CloudJob',
+  subtitle: 'Đội ngũ hỗ trợ ứng viên và doanh nghiệp tuyển dụng',
+  companyName: 'Nền tảng Tuyển dụng CloudJob',
+  email: 'support@cloudjob.vn',
+  hotline: '1900 6868',
+  address: 'Tầng 12, Tòa nhà Công nghệ, Quận 1, TP. Hồ Chí Minh',
+  workingHours: 'Thứ 2 - Thứ 6: 08:30 - 17:30',
+  responseSla: '24h',
+  note: 'Đối với yêu cầu doanh nghiệp hoặc hợp tác tích hợp, vui lòng gửi email kèm thông tin công ty.'
+};
+
+function slugifyVietnamese(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-');
+}
+
+function isArticlePubliclyVisible(article: Record<string, unknown>, nowMs = Date.now()): boolean {
+  if (article.status === 'PUBLISHED') return true;
+  if (article.status === 'SCHEDULED' && typeof article.publishAt === 'string' && article.publishAt.trim()) {
+    const publishTime = Date.parse(article.publishAt);
+    return !Number.isNaN(publishTime) && publishTime <= nowMs;
+  }
+  return false;
+}
+
+function normalizeArticle(article: Record<string, unknown>) {
+  return {
+    ...article,
+    viewCount: Number(article.viewCount || 0)
+  };
+}
+
+function mergeSiteConfig(item?: Record<string, unknown>) {
+  const rawTheme = (item?.theme as Record<string, unknown>) || {};
+  const rawMaint = (item?.maintenance as Record<string, unknown>) || {};
+  return {
+    theme: {
+      primaryColor:
+        typeof rawTheme.primaryColor === 'string' && HEX_COLOR_RE.test(rawTheme.primaryColor)
+          ? rawTheme.primaryColor
+          : DEFAULT_SITE_CONFIG.theme.primaryColor,
+      accentColor:
+        typeof rawTheme.accentColor === 'string' && HEX_COLOR_RE.test(rawTheme.accentColor)
+          ? rawTheme.accentColor
+          : DEFAULT_SITE_CONFIG.theme.accentColor,
+      surfaceColor:
+        typeof rawTheme.surfaceColor === 'string' && HEX_COLOR_RE.test(rawTheme.surfaceColor)
+          ? rawTheme.surfaceColor
+          : DEFAULT_SITE_CONFIG.theme.surfaceColor,
+      fontFamily:
+        typeof rawTheme.fontFamily === 'string' && (ALLOWED_FONTS as readonly string[]).includes(rawTheme.fontFamily)
+          ? rawTheme.fontFamily
+          : DEFAULT_SITE_CONFIG.theme.fontFamily,
+      baseFontSize:
+        typeof rawTheme.baseFontSize === 'number' && rawTheme.baseFontSize >= 14 && rawTheme.baseFontSize <= 18
+          ? rawTheme.baseFontSize
+          : DEFAULT_SITE_CONFIG.theme.baseFontSize,
+      headingScale:
+        typeof rawTheme.headingScale === 'number' && rawTheme.headingScale >= 0.9 && rawTheme.headingScale <= 1.15
+          ? rawTheme.headingScale
+          : DEFAULT_SITE_CONFIG.theme.headingScale
+    },
+    maintenance: {
+      enabled: Boolean(rawMaint.enabled),
+      title: typeof rawMaint.title === 'string' && rawMaint.title.trim() ? rawMaint.title : DEFAULT_SITE_CONFIG.maintenance.title,
+      message:
+        typeof rawMaint.message === 'string' && rawMaint.message.trim()
+          ? rawMaint.message
+          : DEFAULT_SITE_CONFIG.maintenance.message,
+      expectedEndAt: typeof rawMaint.expectedEndAt === 'string' ? rawMaint.expectedEndAt : '',
+      contactEmail:
+        typeof rawMaint.contactEmail === 'string' && rawMaint.contactEmail.trim()
+          ? rawMaint.contactEmail
+          : DEFAULT_SITE_CONFIG.maintenance.contactEmail
+    },
+    updatedAt: item?.updatedAt || null,
+    updatedBy: item?.updatedBy || null
+  };
+}
 
 export interface AdminDeps {
   docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
@@ -76,6 +190,103 @@ export async function handleAdmin(
   const pathParams = event.pathParameters || {};
 
   try {
+    // 0. Public Routes (No Auth Required)
+    if (method === 'GET' && path.endsWith('/public/site-config')) {
+      const res = await ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: 'SYSTEM#CONFIG', SK: 'SITE_SETTINGS' }
+        })
+      );
+      return successResponse(mergeSiteConfig(res.Item as Record<string, unknown> | undefined));
+    }
+
+    if (method === 'GET' && path.endsWith('/public/cms/contact')) {
+      const res = await ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: 'CMS#PAGE', SK: 'CONTACT' }
+        })
+      );
+      const item = (res.Item as Record<string, unknown> | undefined) || {};
+      return successResponse({ ...DEFAULT_CONTACT_PAGE, ...item });
+    }
+
+    if (method === 'GET' && path.endsWith('/public/cms/articles')) {
+      const category = String(event.queryStringParameters?.category || '').toUpperCase();
+      const keyCond =
+        category === 'BLOG' || category === 'HANDBOOK'
+          ? 'PK = :pk AND begins_with(SK, :prefix)'
+          : 'PK = :pk';
+      const exprValues: Record<string, unknown> = { ':pk': 'CMS#ARTICLE' };
+      if (category === 'BLOG' || category === 'HANDBOOK') {
+        exprValues[':prefix'] = `${category}#`;
+      }
+      const res = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: keyCond,
+          ExpressionAttributeValues: exprValues
+        })
+      );
+      const published = ((res.Items as Array<Record<string, unknown>>) || [])
+        .filter((a) => isArticlePubliclyVisible(a))
+        .map(normalizeArticle)
+        .sort((a, b) => String((b as Record<string, unknown>).updatedAt || '').localeCompare(String((a as Record<string, unknown>).updatedAt || '')));
+      return successResponse(published);
+    }
+
+    if (method === 'POST' && path.includes('/public/cms/articles/') && path.endsWith('/view')) {
+      const rawId = decodeURIComponent(
+        pathParams.id || path.split('/public/cms/articles/')[1]?.split('/')[0] || ''
+      );
+      const res = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': 'CMS#ARTICLE' }
+        })
+      );
+      const found = ((res.Items as Array<Record<string, unknown>>) || []).find(
+        (a) => isArticlePubliclyVisible(a) && (a.articleId === rawId || a.slug === rawId)
+      );
+      if (!found) {
+        return errorResponse('NOT_FOUND', 'Không tìm thấy bài viết.', 404);
+      }
+
+      const updRes = await ddb.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: 'CMS#ARTICLE', SK: String(found.SK) },
+          UpdateExpression: 'SET viewCount = if_not_exists(viewCount, :zero) + :one',
+          ExpressionAttributeValues: { ':zero': 0, ':one': 1 },
+          ReturnValues: 'UPDATED_NEW'
+        })
+      );
+      const nextCount = Number((updRes.Attributes as Record<string, unknown> | undefined)?.viewCount || 1);
+      return successResponse({ articleId: found.articleId, viewCount: nextCount });
+    }
+
+    if (method === 'GET' && path.includes('/public/cms/articles/')) {
+      const rawId = decodeURIComponent(
+        pathParams.id || path.split('/public/cms/articles/')[1]?.split('/')[0] || ''
+      );
+      const res = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': 'CMS#ARTICLE' }
+        })
+      );
+      const found = ((res.Items as Array<Record<string, unknown>>) || []).find(
+        (a) => isArticlePubliclyVisible(a) && (a.articleId === rawId || a.slug === rawId)
+      );
+      if (!found) {
+        return errorResponse('NOT_FOUND', 'Không tìm thấy bài viết.', 404);
+      }
+      return successResponse(normalizeArticle(found));
+    }
+
     const user = requireAuth(event);
     assertRole(user, ['admin']);
 
@@ -231,16 +442,21 @@ export async function handleAdmin(
       }
 
       const nextStatus = moderationStatus === 'SUSPENDED' ? 'CLOSED' : 'OPEN';
+      const moderationReason =
+        moderationStatus === 'SUSPENDED'
+          ? String(body.reason || '').trim() || 'Vi phạm quy định đăng tin hoặc cần rà soát lại nội dung.'
+          : '';
       const now = new Date().toISOString();
       await ddb.send(
         new UpdateCommand({
           TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' },
           UpdateExpression:
-            'SET moderationStatus = :ms, #st = :st, GSI2PK = :gsi2pk, moderatedBy = :admin, moderatedAt = :now, updatedAt = :now',
+            'SET moderationStatus = :ms, moderationReason = :mr, #st = :st, GSI2PK = :gsi2pk, moderatedBy = :admin, moderatedAt = :now, updatedAt = :now',
           ExpressionAttributeNames: { '#st': 'status' },
           ExpressionAttributeValues: {
             ':ms': moderationStatus,
+            ':mr': moderationReason,
             ':st': nextStatus,
             ':gsi2pk': `JOBS#STATUS#${nextStatus}`,
             ':admin': user.userId,
@@ -249,8 +465,37 @@ export async function handleAdmin(
         })
       );
 
-      logInfo('ADMIN_JOB_MODERATED', { userId: user.userId, jobId, moderationStatus });
-      return successResponse({ jobId, moderationStatus, status: nextStatus, moderatedAt: now });
+      logInfo('ADMIN_JOB_MODERATED', { userId: user.userId, jobId, moderationStatus, moderationReason });
+
+      const jobItem = jobRes.Item as Record<string, unknown>;
+      await publishNotificationEvent({
+        eventType: moderationStatus === 'APPROVED' ? 'JOB_MODERATION_APPROVED' : 'JOB_MODERATION_SUSPENDED',
+        idempotencyKey: `job_mod_${jobId}_${moderationStatus}_${now}`,
+        recipientUserId: jobItem.createdBy ? String(jobItem.createdBy) : undefined,
+        recipientRole: 'recruiter',
+        recipientEmail: jobItem.createdByEmail ? String(jobItem.createdByEmail) : undefined,
+        companyId: jobItem.companyId ? String(jobItem.companyId) : undefined,
+        title:
+          moderationStatus === 'APPROVED'
+            ? `Tin tuyển dụng đã được duyệt: ${String(jobItem.title || '')}`
+            : `Tin tuyển dụng bị tạm khóa: ${String(jobItem.title || '')}`,
+        summary:
+          moderationStatus === 'APPROVED'
+            ? 'Tin tuyển dụng đã được phê duyệt và hiển thị công khai.'
+            : `Lý do tạm khóa: ${moderationReason}`,
+        body:
+          moderationStatus === 'APPROVED'
+            ? `Quản trị viên đã phê duyệt tin tuyển dụng "${String(jobItem.title || '')}" (${jobId}). Tin hiện đang mở và hiển thị trên cổng việc làm.`
+            : `Tin tuyển dụng "${String(jobItem.title || '')}" (${jobId}) đã bị quản trị viên tạm khóa. Lý do: ${moderationReason}. Vui lòng chỉnh sửa nội dung và gửi duyệt lại.`,
+        category: 'JOB_MODERATION',
+        severity: moderationStatus === 'APPROVED' ? 'SUCCESS' : 'WARNING',
+        sendEmail: true,
+        mandatory: moderationStatus === 'SUSPENDED',
+        actionUrl: '/recruiter',
+        metadata: { jobId, title: jobItem.title, moderationStatus, moderationReason }
+      });
+
+      return successResponse({ jobId, moderationStatus, moderationReason, status: nextStatus, moderatedAt: now });
     }
 
     // 4. GET /api/v1/admin/dlq/messages
@@ -500,6 +745,330 @@ export async function handleAdmin(
       );
 
       return successResponse({ requestId, status: 'REJECTED', rejectionReason, reviewedAt: now });
+    }
+
+    // 10. GET /api/v1/admin/system/site-config
+    if (method === 'GET' && path.endsWith('/admin/system/site-config')) {
+      const res = await ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: 'SYSTEM#CONFIG', SK: 'SITE_SETTINGS' }
+        })
+      );
+      return successResponse(mergeSiteConfig(res.Item as Record<string, unknown> | undefined));
+    }
+
+    // 11. PUT /api/v1/admin/system/site-config
+    if (method === 'PUT' && path.endsWith('/admin/system/site-config')) {
+      const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+      const inTheme = (body.theme as Record<string, unknown>) || {};
+      const inMaint = (body.maintenance as Record<string, unknown>) || {};
+
+      const primaryColor = String(inTheme.primaryColor || DEFAULT_SITE_CONFIG.theme.primaryColor);
+      const accentColor = String(inTheme.accentColor || DEFAULT_SITE_CONFIG.theme.accentColor);
+      const surfaceColor = String(inTheme.surfaceColor || DEFAULT_SITE_CONFIG.theme.surfaceColor);
+      if (!HEX_COLOR_RE.test(primaryColor) || !HEX_COLOR_RE.test(accentColor) || !HEX_COLOR_RE.test(surfaceColor)) {
+        return errorResponse('BAD_REQUEST', 'Mã màu phải đúng định dạng hex #RRGGBB.', 400);
+      }
+
+      const fontFamily = String(inTheme.fontFamily || DEFAULT_SITE_CONFIG.theme.fontFamily);
+      if (!(ALLOWED_FONTS as readonly string[]).includes(fontFamily)) {
+        return errorResponse('BAD_REQUEST', 'Font chữ không nằm trong danh sách hỗ trợ.', 400);
+      }
+
+      const baseFontSize = Number(inTheme.baseFontSize ?? DEFAULT_SITE_CONFIG.theme.baseFontSize);
+      if (Number.isNaN(baseFontSize) || baseFontSize < 14 || baseFontSize > 18) {
+        return errorResponse('BAD_REQUEST', 'Cỡ chữ cơ bản phải từ 14px đến 18px.', 400);
+      }
+
+      const headingScale = Number(inTheme.headingScale ?? DEFAULT_SITE_CONFIG.theme.headingScale);
+      if (Number.isNaN(headingScale) || headingScale < 0.9 || headingScale > 1.15) {
+        return errorResponse('BAD_REQUEST', 'Tỷ lệ tiêu đề phải từ 0.9 đến 1.15.', 400);
+      }
+
+      const now = new Date().toISOString();
+      const configItem = {
+        PK: 'SYSTEM#CONFIG',
+        SK: 'SITE_SETTINGS',
+        entityType: 'SITE_SETTINGS',
+        theme: {
+          primaryColor,
+          accentColor,
+          surfaceColor,
+          fontFamily,
+          baseFontSize: Math.round(baseFontSize),
+          headingScale: Math.round(headingScale * 100) / 100
+        },
+        maintenance: {
+          enabled: Boolean(inMaint.enabled),
+          title: String(inMaint.title || DEFAULT_SITE_CONFIG.maintenance.title).trim(),
+          message: String(inMaint.message || DEFAULT_SITE_CONFIG.maintenance.message).trim(),
+          expectedEndAt: String(inMaint.expectedEndAt || '').trim(),
+          contactEmail: String(inMaint.contactEmail || DEFAULT_SITE_CONFIG.maintenance.contactEmail).trim()
+        },
+        updatedBy: user.userId,
+        updatedAt: now
+      };
+
+      await ddb.send(new PutCommand({ TableName: tableName, Item: configItem }));
+      logInfo('ADMIN_SITE_CONFIG_UPDATED', {
+        userId: user.userId,
+        maintenanceEnabled: configItem.maintenance.enabled,
+        primaryColor,
+        fontFamily
+      });
+      await publishNotificationEvent({
+        eventType: 'SYSTEM_MAINTENANCE_CHANGED',
+        idempotencyKey: `site_cfg_${now}`,
+        recipientRole: 'admin',
+        title: configItem.maintenance.enabled
+          ? 'Đã bật chế độ Bảo trì website'
+          : 'Đã cập nhật cấu hình hệ thống website',
+        summary: configItem.maintenance.enabled
+          ? 'Website công khai đang tạm đóng để bảo trì.'
+          : `Cấu hình giao diện (${fontFamily}, ${primaryColor}) và trạng thái hoạt động đã được lưu.`,
+        body: configItem.maintenance.enabled
+          ? `Quản trị viên ${user.email} đã bật chế độ bảo trì. Thông báo hiển thị: ${configItem.maintenance.message}`
+          : `Quản trị viên ${user.email} đã cập nhật cấu hình website thành công.`,
+        category: 'SYSTEM',
+        severity: configItem.maintenance.enabled ? 'WARNING' : 'INFO',
+        sendEmail: false,
+        actionUrl: '/admin/settings',
+        metadata: { maintenanceEnabled: configItem.maintenance.enabled, primaryColor, fontFamily }
+      });
+      return successResponse(mergeSiteConfig(configItem));
+    }
+
+    // 12. GET /api/v1/admin/system/cms/contact
+    if (method === 'GET' && path.endsWith('/admin/system/cms/contact')) {
+      const res = await ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: 'CMS#PAGE', SK: 'CONTACT' }
+        })
+      );
+      return successResponse({ ...DEFAULT_CONTACT_PAGE, ...(res.Item || {}) });
+    }
+
+    // 13. PUT /api/v1/admin/system/cms/contact
+    if (method === 'PUT' && path.endsWith('/admin/system/cms/contact')) {
+      const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+      const now = new Date().toISOString();
+      const contactItem = {
+        PK: 'CMS#PAGE',
+        SK: 'CONTACT',
+        entityType: 'CMS_PAGE',
+        pageKey: 'CONTACT',
+        title: String(body.title || DEFAULT_CONTACT_PAGE.title).trim(),
+        subtitle: String(body.subtitle || DEFAULT_CONTACT_PAGE.subtitle).trim(),
+        companyName: String(body.companyName || DEFAULT_CONTACT_PAGE.companyName).trim(),
+        email: String(body.email || DEFAULT_CONTACT_PAGE.email).trim(),
+        hotline: String(body.hotline || DEFAULT_CONTACT_PAGE.hotline).trim(),
+        address: String(body.address || DEFAULT_CONTACT_PAGE.address).trim(),
+        workingHours: String(body.workingHours || DEFAULT_CONTACT_PAGE.workingHours).trim(),
+        responseSla: String(body.responseSla || DEFAULT_CONTACT_PAGE.responseSla).trim(),
+        note: String(body.note || '').trim(),
+        updatedBy: user.userId,
+        updatedAt: now
+      };
+      await ddb.send(new PutCommand({ TableName: tableName, Item: contactItem }));
+      logInfo('ADMIN_CMS_CONTACT_UPDATED', { userId: user.userId });
+      return successResponse(contactItem);
+    }
+
+    // 14. GET /api/v1/admin/system/cms/articles
+    if (method === 'GET' && path.endsWith('/admin/system/cms/articles')) {
+      const category = String(event.queryStringParameters?.category || '').toUpperCase();
+      const keyCond =
+        category === 'BLOG' || category === 'HANDBOOK'
+          ? 'PK = :pk AND begins_with(SK, :prefix)'
+          : 'PK = :pk';
+      const exprValues: Record<string, unknown> = { ':pk': 'CMS#ARTICLE' };
+      if (category === 'BLOG' || category === 'HANDBOOK') {
+        exprValues[':prefix'] = `${category}#`;
+      }
+      const res = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: keyCond,
+          ExpressionAttributeValues: exprValues
+        })
+      );
+      const articles = ((res.Items as Array<Record<string, unknown>>) || [])
+        .map(normalizeArticle)
+        .sort((a, b) =>
+          String((b as Record<string, unknown>).updatedAt || '').localeCompare(
+            String((a as Record<string, unknown>).updatedAt || '')
+          )
+        );
+      return successResponse(articles);
+    }
+
+    // 15. POST /api/v1/admin/system/cms/articles
+    if (method === 'POST' && path.endsWith('/admin/system/cms/articles')) {
+      const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+      const category = String(body.category || '').toUpperCase();
+      if (category !== 'BLOG' && category !== 'HANDBOOK') {
+        return errorResponse('BAD_REQUEST', 'Danh mục bài viết phải là BLOG hoặc HANDBOOK.', 400);
+      }
+      const title = String(body.title || '').trim();
+      const content = String(body.content || '').trim();
+      if (!title || !content) {
+        return errorResponse('BAD_REQUEST', 'Vui lòng nhập đầy đủ tiêu đề và nội dung bài viết.', 400);
+      }
+
+      const rawStatus = String(body.status || 'PUBLISHED').toUpperCase();
+      const status =
+        rawStatus === 'DRAFT' ? 'DRAFT' : rawStatus === 'SCHEDULED' ? 'SCHEDULED' : 'PUBLISHED';
+      let publishAt = '';
+      if (status === 'SCHEDULED') {
+        const rawPublishAt = String(body.publishAt || '').trim();
+        const parsedMs = Date.parse(rawPublishAt);
+        if (!rawPublishAt || Number.isNaN(parsedMs)) {
+          return errorResponse('BAD_REQUEST', 'Vui lòng chọn thời điểm hẹn giờ xuất bản hợp lệ.', 400);
+        }
+        publishAt = new Date(parsedMs).toISOString();
+      }
+
+      const articleId = `art_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const rawSlug = String(body.slug || '').trim();
+      const slug = rawSlug ? slugifyVietnamese(rawSlug) : slugifyVietnamese(title) || articleId;
+      const now = new Date().toISOString();
+
+      const item = {
+        PK: 'CMS#ARTICLE',
+        SK: `${category}#${articleId}`,
+        GSI1PK: `CMS#CATEGORY#${category}`,
+        GSI1SK: `${status}#${now}`,
+        entityType: 'CMS_ARTICLE',
+        articleId,
+        category,
+        title,
+        slug,
+        summary: String(body.summary || '').trim(),
+        content,
+        tags: Array.isArray(body.tags)
+          ? body.tags.map((t) => String(t).trim()).filter(Boolean)
+          : [],
+        status,
+        publishAt,
+        viewCount: 0,
+        authorName: String(body.authorName || 'Ban biên tập CloudJob').trim(),
+        createdBy: user.userId,
+        createdAt: now,
+        updatedAt: now
+      };
+
+      await ddb.send(new PutCommand({ TableName: tableName, Item: item }));
+      logInfo('ADMIN_CMS_ARTICLE_CREATED', { userId: user.userId, articleId, category, status });
+      return successResponse(item, undefined, 201);
+    }
+
+    // 16. PUT /api/v1/admin/system/cms/articles/{id}
+    if (method === 'PUT' && path.includes('/admin/system/cms/articles/')) {
+      const articleId = decodeURIComponent(
+        pathParams.id || path.split('/admin/system/cms/articles/')[1]?.split('/')[0] || ''
+      );
+      const listRes = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': 'CMS#ARTICLE' }
+        })
+      );
+      const existing = ((listRes.Items as Array<Record<string, unknown>>) || []).find(
+        (a) => a.articleId === articleId
+      );
+      if (!existing) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy bài viết: ${articleId}`, 404);
+      }
+
+      const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+      const nextCategory =
+        String(body.category || existing.category).toUpperCase() === 'HANDBOOK' ? 'HANDBOOK' : 'BLOG';
+      const title = String(body.title ?? existing.title).trim();
+      const content = String(body.content ?? existing.content).trim();
+      if (!title || !content) {
+        return errorResponse('BAD_REQUEST', 'Tiêu đề và nội dung bài viết không được để trống.', 400);
+      }
+      const rawStatus = String(body.status ?? existing.status).toUpperCase();
+      const status =
+        rawStatus === 'DRAFT' ? 'DRAFT' : rawStatus === 'SCHEDULED' ? 'SCHEDULED' : 'PUBLISHED';
+      let publishAt = '';
+      if (status === 'SCHEDULED') {
+        const rawPublishAt = String(body.publishAt ?? existing.publishAt ?? '').trim();
+        const parsedMs = Date.parse(rawPublishAt);
+        if (!rawPublishAt || Number.isNaN(parsedMs)) {
+          return errorResponse('BAD_REQUEST', 'Vui lòng chọn thời điểm hẹn giờ xuất bản hợp lệ.', 400);
+        }
+        publishAt = new Date(parsedMs).toISOString();
+      }
+
+      const rawSlug = String(body.slug ?? existing.slug ?? '').trim();
+      const slug = rawSlug ? slugifyVietnamese(rawSlug) : slugifyVietnamese(title) || articleId;
+      const now = new Date().toISOString();
+
+      const updatedItem = {
+        ...existing,
+        SK: `${nextCategory}#${articleId}`,
+        GSI1PK: `CMS#CATEGORY#${nextCategory}`,
+        GSI1SK: `${status}#${now}`,
+        category: nextCategory,
+        title,
+        slug,
+        summary: String(body.summary ?? existing.summary ?? '').trim(),
+        content,
+        tags: Array.isArray(body.tags)
+          ? body.tags.map((t) => String(t).trim()).filter(Boolean)
+          : existing.tags || [],
+        status,
+        publishAt,
+        viewCount: Number(existing.viewCount || 0),
+        authorName: String(body.authorName ?? existing.authorName ?? 'Ban biên tập CloudJob').trim(),
+        updatedBy: user.userId,
+        updatedAt: now
+      };
+
+      if (String(existing.SK) !== updatedItem.SK) {
+        await ddb.send(
+          new DeleteCommand({
+            TableName: tableName,
+            Key: { PK: 'CMS#ARTICLE', SK: String(existing.SK) }
+          })
+        );
+      }
+      await ddb.send(new PutCommand({ TableName: tableName, Item: updatedItem }));
+      logInfo('ADMIN_CMS_ARTICLE_UPDATED', { userId: user.userId, articleId, status });
+      return successResponse(updatedItem);
+    }
+
+    // 17. DELETE /api/v1/admin/system/cms/articles/{id}
+    if (method === 'DELETE' && path.includes('/admin/system/cms/articles/')) {
+      const articleId = decodeURIComponent(
+        pathParams.id || path.split('/admin/system/cms/articles/')[1]?.split('/')[0] || ''
+      );
+      const listRes = await ddb.send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': 'CMS#ARTICLE' }
+        })
+      );
+      const existing = ((listRes.Items as Array<Record<string, unknown>>) || []).find(
+        (a) => a.articleId === articleId
+      );
+      if (!existing) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy bài viết: ${articleId}`, 404);
+      }
+
+      await ddb.send(
+        new DeleteCommand({
+          TableName: tableName,
+          Key: { PK: 'CMS#ARTICLE', SK: String(existing.SK) }
+        })
+      );
+      logInfo('ADMIN_CMS_ARTICLE_DELETED', { userId: user.userId, articleId });
+      return successResponse({ deleted: true, articleId });
     }
 
     return errorResponse('BAD_REQUEST', `Không hỗ trợ phương thức ${method} trên ${path}`, 400);

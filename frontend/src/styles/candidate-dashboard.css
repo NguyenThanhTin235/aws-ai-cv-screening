@@ -44,14 +44,14 @@
   width: 76px;
   height: 76px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #095744 0%, #15803d 100%);
+  background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-container) 100%);
   color: #ffffff;
   font-size: 26px;
   font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(9, 87, 68, 0.2);
+  box-shadow: 0 4px 12px var(--color-primary-alpha-18);
   border: 3px solid #ffffff;
   outline: 2px solid #e2e8f0;
 }
@@ -75,11 +75,11 @@
   display: inline-block;
   padding: 3px 10px;
   border-radius: 9999px;
-  background-color: #f0fdf4;
-  color: #15803d;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
   font-size: 11.5px;
   font-weight: 600;
-  border: 1px solid #bbf7d0;
+  border: 1px solid var(--color-primary-border);
   margin-bottom: 10px;
 }
 
@@ -182,10 +182,10 @@
 }
 
 .cd-nav-item.active {
-  background-color: #f0fdf4;
-  color: #095744;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
   font-weight: 700;
-  border-left: 3px solid #095744;
+  border-left: 3px solid var(--color-primary);
   padding-left: 11px;
 }
 
@@ -199,8 +199,8 @@
 }
 
 .cd-nav-item.active .cd-nav-count-badge {
-  background-color: #bbf7d0;
-  color: #166534;
+  background-color: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 /* ==============================================================================
@@ -239,9 +239,9 @@
 }
 
 .cd-metric-value {
-  font-size: 26px;
+  font-size: calc(1.625rem * var(--heading-scale, 1));
   font-weight: 800;
-  color: #095744;
+  color: var(--color-primary);
   line-height: 1;
   margin-bottom: 4px;
 }
@@ -301,12 +301,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background-color: #095744;
+  background-color: var(--color-primary);
   color: #ffffff;
   border: none;
   padding: 10px 18px;
   border-radius: 8px;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   font-weight: 600;
   cursor: pointer;
   text-decoration: none;
@@ -314,7 +314,7 @@
 }
 
 .cd-btn-primary:hover {
-  background-color: #074536;
+  background-color: var(--color-primary-dark);
 }
 
 .cd-btn-secondary {
@@ -362,12 +362,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background-color: #095744;
+  background-color: var(--color-primary);
   color: #ffffff;
   border: none;
   padding: 8px 14px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   cursor: pointer;
   text-decoration: none;
@@ -375,7 +375,7 @@
 }
 
 .cd-btn-success-sm:hover {
-  background-color: #074536;
+  background-color: var(--color-primary-dark);
 }
 
 /* ==============================================================================
@@ -409,11 +409,11 @@
 }
 
 .cd-app-filter-pill.active {
-  border-color: #059669;
-  color: #059669;
+  border-color: var(--color-primary);
+  color: var(--color-primary);
   background-color: #ffffff;
   font-weight: 700;
-  box-shadow: 0 0 0 1px #059669;
+  box-shadow: 0 0 0 1px var(--color-primary);
 }
 
 .cd-app-list {
@@ -471,7 +471,7 @@
 }
 
 .cd-applied-title:hover {
-  color: #095744;
+  color: var(--color-primary);
 }
 
 .cd-applied-company {
@@ -502,7 +502,7 @@
 }
 
 .cd-applied-cv-link:hover {
-  color: #095744;
+  color: var(--color-primary);
 }
 
 .cd-applied-divider {
@@ -523,6 +523,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
+  min-width: 220px;
 }
 
 .cd-applied-status-text {
@@ -540,11 +542,13 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .cd-btn-nudge {
-  border: 1px solid #10b981;
-  color: #059669;
+  border: 1px solid var(--color-primary);
+  color: var(--color-primary);
   background-color: #ffffff;
   padding: 6px 16px;
   border-radius: 9999px;
@@ -555,8 +559,8 @@
 }
 
 .cd-btn-nudge:hover {
-  background-color: #ecfdf5;
-  border-color: #059669;
+  background-color: var(--color-primary-light);
+  border-color: var(--color-primary-dark);
 }
 
 .cd-btn-nudge:disabled {
@@ -627,7 +631,7 @@
 }
 
 .cd-saved-title:hover {
-  color: #095744;
+  color: var(--color-primary);
 }
 
 .cd-saved-meta {
@@ -640,7 +644,7 @@
 }
 
 .cd-saved-salary {
-  color: #095744;
+  color: var(--color-primary);
   font-weight: 700;
 }
 
@@ -721,8 +725,8 @@
 }
 
 .cd-page-btn.active {
-  background-color: #095744;
-  border-color: #095744;
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
   color: #ffffff;
 }
 
@@ -757,9 +761,9 @@
   border-radius: 9999px;
   font-size: 12px;
   font-weight: 700;
-  background-color: #d1fae5;
-  color: #065f46;
-  border: 1px solid #a7f3d0;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary-border);
 }
 
 .cd-skills-tags-row {
@@ -827,8 +831,8 @@
 
 .cd-input:focus,
 .cd-select:focus {
-  border-color: #095744;
-  box-shadow: 0 0 0 3px rgba(9, 87, 68, 0.1);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-alpha-10);
 }
 
 .cd-helper-text {
@@ -851,8 +855,8 @@
 }
 
 .cd-upload-box:hover {
-  border-color: #095744;
-  background-color: #f0fdf4;
+  border-color: var(--color-primary);
+  background-color: var(--color-primary-light);
 }
 
 .cd-upload-title {
@@ -903,11 +907,11 @@
 .cd-primary-badge {
   padding: 2px 8px;
   border-radius: 4px;
-  background-color: #f0fdf4;
-  color: #15803d;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
   font-size: 11px;
   font-weight: 700;
-  border: 1px solid #bbf7d0;
+  border: 1px solid var(--color-primary-border);
 }
 
 /* ==============================================================================
@@ -1021,10 +1025,10 @@
 /* Alert Notification */
 .cd-alert-success {
   padding: 12px 16px;
-  background-color: #f0fdf4;
-  border: 1px solid #86efac;
+  background-color: var(--color-primary-light);
+  border: 1px solid var(--color-primary-border);
   border-radius: 8px;
-  color: #166534;
+  color: var(--color-primary);
   font-size: 13.5px;
   font-weight: 600;
   margin-bottom: 20px;

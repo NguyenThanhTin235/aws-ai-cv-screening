@@ -44,14 +44,26 @@ export async function runSendEmailStep(
   }
 
   if (candidateId) {
-    const userRes = await ddb.send(
-      new GetCommand({
-        TableName: tableName,
-        Key: { PK: `USER#${candidateId}`, SK: 'METADATA' }
-      })
-    );
+    const [prefsRes, userRes] = await Promise.all([
+      ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: `USER#${candidateId}`, SK: 'NOTIF_PREFS' }
+        })
+      ),
+      ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: `USER#${candidateId}`, SK: 'PROFILE' }
+        })
+      )
+    ]);
+    const prefsItem = prefsRes.Item as Record<string, unknown> | undefined;
     const userItem = userRes.Item as Record<string, unknown> | undefined;
-    if (userItem && userItem.consentEmailNotifications === false) {
+    if (
+      (prefsItem && prefsItem.emailEnabled === false) ||
+      (userItem && userItem.consentEmailNotifications === false)
+    ) {
       logInfo('SES_EMAIL_OPTED_OUT', { applicationId: event.applicationId, userId: candidateId });
       return { sent: false, reason: 'USER_OPTED_OUT' };
     }

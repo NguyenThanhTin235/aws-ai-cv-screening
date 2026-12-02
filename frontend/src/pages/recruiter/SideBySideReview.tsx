@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { api, ApiError } from '../../services/api';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { api } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import { useRealtime } from '../../context/RealtimeContext';
 import type {
   AIEvaluation,
@@ -8,10 +9,22 @@ import type {
   AuditTrailItem,
   EvalVersion
 } from '../../types';
+import {
+  formatMatchLevel,
+  formatReviewDecision,
+  formatAuditAction,
+  formatRoleLabel
+} from '../../utils/viLabels';
 import '../../styles/recruiter-review.css';
 
 export const SideBySideReview: React.FC = () => {
   const { applicationId } = useParams<{ applicationId: string }>();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const backJobId = searchParams.get('jobId');
+  const initialStatus = searchParams.get('status') || '';
+  const candidateIdParam = searchParams.get('candidateId') || '';
+  const { user } = useAuth();
   const { subscribe } = useRealtime();
 
   const [loading, setLoading] = useState(true);
@@ -23,7 +36,7 @@ export const SideBySideReview: React.FC = () => {
   const [aiStatus, setAiStatus] = useState<string>('PENDING');
   const [aiScore, setAiScore] = useState<number>(0);
   const [matchLevel, setMatchLevel] = useState<string>('PENDING');
-  const [scoredBy, setScoredBy] = useState<'AI' | 'HUMAN'>('AI');
+  const [sideTab, setSideTab] = useState<'results' | 'review'>('results');
   const [evaluation, setEvaluation] = useState<AIEvaluation | null>(null);
   const [versions, setVersions] = useState<EvalVersion[]>([]);
 
@@ -32,8 +45,9 @@ export const SideBySideReview: React.FC = () => {
 
   // HR Review form
   const [rating, setRating] = useState(5);
-  const [decision, setDecision] = useState('SHORTLIST');
+  const [hoverRating, setHoverRating] = useState<number | null>(null);
   const [comment, setComment] = useState('');
+  const [isEditingReview, setIsEditingReview] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -44,17 +58,17 @@ export const SideBySideReview: React.FC = () => {
   const [eduScore, setEduScore] = useState(11);
   const [softScore, setSoftScore] = useState(11);
 
-  // Rescore state
-  const [rescoring, setRescoring] = useState(false);
-  const [remainingRescores, setRemainingRescores] = useState<number | null>(null);
-
   // Talent pool & HR Status decision
   const [savingPool, setSavingPool] = useState(false);
+  const [isSavedInPool, setIsSavedInPool] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [appStatus, setAppStatus] = useState(initialStatus);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (silent = false) => {
     if (!applicationId) return;
-    setLoading(true);
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
 
     try {
@@ -65,38 +79,65 @@ export const SideBySideReview: React.FC = () => {
       setAiStatus(report.aiStatus);
       setAiScore(report.aiScore);
       setMatchLevel(report.matchLevel);
-      setScoredBy(report.scoredBy || 'AI');
       setEvaluation(report.aiEvaluation);
       setVersions(report.versions || []);
-      setReviews(reviewData.reviews || []);
+      const loadedReviews = reviewData.reviews || [];
+      setReviews(loadedReviews);
       setAuditTrail(reviewData.auditTrail || []);
 
-      try {
-        const cv = await api.getCvAccessUrl(applicationId);
-        setPdfUrl(cv.downloadUrl);
-        setPdfError(null);
-      } catch (cvErr: any) {
-        setPdfError(cvErr?.message || 'Không thể tải liên kết xem CV PDF.');
+      const ownReview =
+        loadedReviews.find((r) => r.reviewerId === user?.id) || loadedReviews[0] || null;
+      if (ownReview) {
+        setRating(ownReview.rating || 5);
+        setComment(ownReview.comment || '');
+      }
+
+      api
+        .getTalentPool()
+        .then((poolItems) => {
+          const alreadySaved = poolItems.some(
+            (p) =>
+              p.sourceApplicationId === applicationId ||
+              (candidateIdParam !== '' && p.candidateId === candidateIdParam)
+          );
+          if (alreadySaved) {
+            setIsSavedInPool(true);
+          }
+        })
+        .catch(() => {
+          // ignore non-critical pool check failure
+        });
+
+      if (!silent) {
+        try {
+          const cv = await api.getCvAccessUrl(applicationId);
+          setPdfUrl(cv.downloadUrl);
+          setPdfError(null);
+        } catch (cvErr: any) {
+          setPdfError(cvErr?.message || 'Không thể tải liên kết xem CV PDF.');
+        }
       }
     } catch (err: any) {
       setError(err?.message || 'Không thể tải dữ liệu đánh giá ứng viên.');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [applicationId]);
 
   useEffect(() => {
-    loadAll();
+    loadAll(false);
   }, [loadAll]);
 
   useEffect(() => {
     return subscribe((ev) => {
-      if (ev.applicationId !== applicationId) return;
+      if (ev.type !== 'APPLICATION_AI_STATUS' || ev.applicationId !== applicationId || !ev.aiStatus) return;
       setAiStatus(ev.aiStatus);
       if (typeof ev.aiScore === 'number') setAiScore(ev.aiScore);
       if (ev.matchLevel) setMatchLevel(ev.matchLevel);
       if (ev.aiStatus === 'COMPLETED' || ev.aiStatus === 'NEEDS_MANUAL_REVIEW') {
-        loadAll();
+        loadAll(true);
       }
     });
   }, [subscribe, applicationId, loadAll]);
@@ -109,10 +150,11 @@ export const SideBySideReview: React.FC = () => {
     setActionErr(null);
 
     try {
+      const derivedDecision = rating >= 4 ? 'SHORTLIST' : rating === 3 ? 'HOLD' : 'REJECT';
       await api.submitReview(applicationId, {
         rating,
         comment,
-        decision,
+        decision: derivedDecision,
         ...(includeManualScores
           ? {
               manualScores: {
@@ -127,39 +169,23 @@ export const SideBySideReview: React.FC = () => {
       setActionMsg(
         includeManualScores
           ? 'Đã lưu điểm chấm thủ công và cập nhật bảng xếp hạng.'
-          : 'Đã lưu đánh giá HR và ghi nhật ký Audit Trail.'
+          : 'Đã lưu đánh giá HR và ghi nhật ký thao tác.'
       );
-      setComment('');
-      await loadAll();
+      setIsEditingReview(false);
+      if (includeManualScores) {
+        const report = await api.getAiReport(applicationId);
+        setAiStatus(report.aiStatus);
+        setAiScore(report.aiScore ?? 0);
+        setMatchLevel(report.matchLevel || 'PENDING');
+        setEvaluation(report.aiEvaluation || null);
+      }
+      const rev = await api.getReviews(applicationId);
+      setReviews(rev.reviews || []);
+      setAuditTrail(rev.auditTrail || []);
     } catch (err: any) {
       setActionErr(err?.message || 'Không thể lưu đánh giá.');
     } finally {
       setSubmittingReview(false);
-    }
-  };
-
-  const handleRescore = async () => {
-    if (!applicationId) return;
-    setRescoring(true);
-    setActionMsg(null);
-    setActionErr(null);
-
-    try {
-      const res = await api.rescore(applicationId);
-      setAiStatus(res.aiStatus);
-      setRemainingRescores(res.remainingRescoresThisHour);
-      setActionMsg(
-        `${res.message}. Còn ${res.remainingRescoresThisHour} lượt chấm lại trong giờ này.`
-      );
-    } catch (err: any) {
-      if (err instanceof ApiError && err.status === 429) {
-        setRemainingRescores(0);
-        setActionErr('Đã vượt giới hạn 3 lần chấm điểm lại mỗi giờ cho hồ sơ này.');
-      } else {
-        setActionErr(err?.message || 'Không thể kích hoạt chấm điểm lại.');
-      }
-    } finally {
-      setRescoring(false);
     }
   };
 
@@ -171,6 +197,7 @@ export const SideBySideReview: React.FC = () => {
 
     try {
       await api.addToTalentPool(applicationId);
+      setIsSavedInPool(true);
       setActionMsg('Đã lưu ứng viên vào Kho tài năng doanh nghiệp.');
     } catch (err: any) {
       setActionErr(err?.message || 'Không thể lưu vào Kho tài năng.');
@@ -187,7 +214,7 @@ export const SideBySideReview: React.FC = () => {
 
     const statusMessage =
       targetStatus === 'INVITED'
-        ? 'Hồ sơ đã vượt qua vòng sơ loại. Nhà tuyển dụng mời bạn tham gia phỏng vấn.'
+        ? 'Hồ sơ đã vượt qua vòng sơ loại. Nhà tuyển dụng mời bạn tham gia phỏng vấn. Vui lòng chú ý kiểm tra email trong vòng 2–3 ngày tới để nắm thông tin chi tiết về buổi phỏng vấn.'
         : 'Cảm ơn bạn đã ứng tuyển. Hồ sơ hiện chưa phù hợp với tiêu chí ưu tiên của vị trí này.';
 
     try {
@@ -195,13 +222,14 @@ export const SideBySideReview: React.FC = () => {
         status: targetStatus,
         statusMessage
       });
+      setAppStatus(targetStatus);
       const emailNote = res.emailSent
         ? 'và đã gửi email thông báo qua Amazon SES.'
         : '(đã cập nhật trạng thái; email SES bỏ qua ở chế độ Sandbox nếu địa chỉ chưa xác thực).';
       setActionMsg(
         `Đã chuyển trạng thái hồ sơ sang ${targetStatus === 'INVITED' ? 'Mời phỏng vấn' : 'Từ chối'} ${emailNote}`
       );
-      await loadAll();
+      await loadAll(true);
     } catch (err: any) {
       setActionErr(err?.message || 'Không thể cập nhật trạng thái tuyển dụng.');
     } finally {
@@ -222,7 +250,7 @@ export const SideBySideReview: React.FC = () => {
       <div className="rc-page">
         <div className="rc-state-box error">
           <p>{error}</p>
-          <button type="button" className="rc-btn" onClick={loadAll}>
+          <button type="button" className="rc-btn" onClick={() => loadAll(false)}>
             Thử lại
           </button>
         </div>
@@ -231,56 +259,45 @@ export const SideBySideReview: React.FC = () => {
   }
 
   const isManualNeeded = aiStatus === 'NEEDS_MANUAL_REVIEW';
-  const isProcessing = aiStatus === 'PENDING' || aiStatus === 'EXTRACTING' || aiStatus === 'SCORING';
+  const existingReview =
+    reviews.find((r) => r.reviewerId === user?.id) || reviews[0] || null;
 
   return (
-    <div className="rc-page">
-      <div className="rc-header">
-        <div>
-          <h1 className="rc-title">Đánh giá chi tiết hồ sơ ứng viên</h1>
-          <p className="rc-subtitle">
-            Mã đơn: {applicationId} · Trạng thái AI: {aiStatus} · Nguồn điểm: {scoredBy}
-          </p>
-        </div>
+    <div style={{ padding: 0 }}>
+      <div className="rc-header" style={{ justifyContent: 'flex-end' }}>
         <div className="rc-actions">
-          <Link to="/recruiter" className="rc-btn">
-            Về danh sách
-          </Link>
-          <button
-            type="button"
-            className="rc-btn"
-            disabled={rescoring || isProcessing || remainingRescores === 0}
-            onClick={handleRescore}
-          >
-            {rescoring
-              ? 'Đang gửi yêu cầu...'
-              : remainingRescores !== null
-              ? `Chấm lại AI (còn ${remainingRescores})`
-              : 'Chấm lại AI'}
-          </button>
+          {backJobId ? (
+            <Link to={`/recruiter/jobs/${backJobId}/leaderboard`} className="rc-btn">
+              Về danh sách
+            </Link>
+          ) : (
+            <button type="button" className="rc-btn" onClick={() => navigate(-1)}>
+              Về danh sách
+            </button>
+          )}
           <button
             type="button"
             className="rc-btn rc-btn-primary"
-            disabled={savingPool || aiStatus !== 'COMPLETED'}
+            disabled={savingPool || isSavedInPool || aiStatus !== 'COMPLETED'}
             onClick={handleAddToPool}
           >
-            {savingPool ? 'Đang lưu...' : 'Lưu vào Kho tài năng'}
+            {savingPool ? 'Đang lưu...' : isSavedInPool ? 'Đã lưu vào Kho tài năng' : 'Lưu vào Kho tài năng'}
           </button>
           <button
             type="button"
             className="rc-btn rc-btn-primary"
-            disabled={updatingStatus}
+            disabled={updatingStatus || appStatus === 'INVITED'}
             onClick={() => handleStatusDecision('INVITED')}
           >
-            {updatingStatus ? 'Đang xử lý...' : 'Mời phỏng vấn'}
+            {updatingStatus ? 'Đang xử lý...' : appStatus === 'INVITED' ? 'Đã mời phỏng vấn' : 'Mời phỏng vấn'}
           </button>
           <button
             type="button"
             className="rc-btn rc-btn-danger"
-            disabled={updatingStatus}
+            disabled={updatingStatus || appStatus === 'REJECTED'}
             onClick={() => handleStatusDecision('REJECTED')}
           >
-            Từ chối hồ sơ
+            {appStatus === 'REJECTED' ? 'Đã từ chối' : 'Từ chối hồ sơ'}
           </button>
         </div>
       </div>
@@ -297,8 +314,8 @@ export const SideBySideReview: React.FC = () => {
       )}
 
       <div className="rc-review-grid">
-        {/* Column 1: Original CV PDF */}
-        <section className="rc-card">
+        {/* Columns 1-2: Original CV PDF Viewer */}
+        <section className="rc-card rc-review-viewer">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Tài liệu CV gốc (PDF)</h2>
             {pdfUrl && (
@@ -314,11 +331,53 @@ export const SideBySideReview: React.FC = () => {
           )}
         </section>
 
-        {/* Column 2: Structured AI Evaluation & Rubric Breakdown */}
-        <section className="rc-card">
-          <h2 style={{ margin: '0 0 12px', fontSize: '1.05rem' }}>
-            Kết quả phân tích Rubric ({aiScore}/100 · {matchLevel})
-          </h2>
+        {/* Column 3: Tabbed AI Evaluation + HR Review & Audit Trail */}
+        <div className="rc-review-side">
+          <div className="rc-side-panel">
+            <div className="rc-side-score-bar">
+              <div>
+                <div style={{ fontSize: '0.75rem', color: '#9ec4b7', fontWeight: 600 }}>
+                  Điểm đánh giá AI
+                </div>
+                <div style={{ fontSize: '1.5rem', fontWeight: 800, lineHeight: 1.15 }}>
+                  {aiScore}/100
+                </div>
+              </div>
+              <span
+                className="rc-pill"
+                style={{ background: 'rgba(255,255,255,0.16)', color: '#ffffff' }}
+              >
+                {formatMatchLevel(matchLevel)}
+              </span>
+            </div>
+
+            <div className="rc-side-tabs" role="tablist" aria-label="Kết quả và đánh giá">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sideTab === 'results'}
+                className={`rc-side-tab ${sideTab === 'results' ? 'active' : ''}`}
+                onClick={() => setSideTab('results')}
+              >
+                Kết quả phân tích
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sideTab === 'review'}
+                className={`rc-side-tab ${sideTab === 'review' ? 'active' : ''}`}
+                onClick={() => setSideTab('review')}
+              >
+                Đánh giá HR ({reviews.length})
+              </button>
+            </div>
+
+            <div className="rc-side-body">
+              {sideTab === 'results' ? (
+                <section>
+                  <h2 style={{ margin: '0 0 12px', fontSize: '1.02rem' }}>
+                    Chi tiết Rubric AI
+                  </h2>
 
           {!evaluation && (
             <div className="rc-state-box">
@@ -334,26 +393,32 @@ export const SideBySideReview: React.FC = () => {
 
               {(
                 [
-                  ['Kỹ năng chuyên môn', evaluation.criteriaScores.technicalSkills],
-                  ['Kinh nghiệm làm việc', evaluation.criteriaScores.workExperience],
-                  ['Học vấn & Chứng chỉ', evaluation.criteriaScores.educationCertifications],
-                  ['Kỹ năng mềm & Trình bày', evaluation.criteriaScores.softSkillsPresentation]
+                  ['Kỹ năng chuyên môn', evaluation.criteriaScores?.technicalSkills],
+                  ['Kinh nghiệm làm việc', evaluation.criteriaScores?.workExperience],
+                  ['Học vấn & Chứng chỉ', evaluation.criteriaScores?.educationCertifications],
+                  [
+                    'Kỹ năng mềm & Trình bày',
+                    evaluation.criteriaScores?.softSkillsPresentation ||
+                      (evaluation.criteriaScores as unknown as Record<string, any>)?.culturePresentation
+                  ]
                 ] as const
               ).map(([title, item]) => {
-                const pct = Math.round((item.score / item.maxScore) * 100);
+                const score = item?.score ?? 0;
+                const maxScore = item?.maxScore || 1;
+                const pct = Math.round((score / maxScore) * 100);
                 return (
                   <div key={title} style={{ marginBottom: '14px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', marginBottom: '4px' }}>
                       <strong>{title}</strong>
                       <span>
-                        {item.score}/{item.maxScore}
+                        {score}/{item?.maxScore ?? 0}
                       </span>
                     </div>
                     <div className="rc-bar-track">
                       <div className="rc-bar-fill" style={{ width: `${pct}%` }} />
                     </div>
                     <p style={{ margin: '6px 0 0', fontSize: '0.85rem', color: 'var(--muted)' }}>
-                      {item.analysis}
+                      {item?.analysis || ''}
                     </p>
                   </div>
                 );
@@ -396,15 +461,72 @@ export const SideBySideReview: React.FC = () => {
               )}
             </div>
           )}
-        </section>
+                </section>
+              ) : (
+                <section>
+                  {isManualNeeded && (
+                    <h2 style={{ margin: '0 0 12px', fontSize: '1.02rem' }}>
+                      Chấm điểm thủ công (A2I Fallback)
+                    </h2>
+                  )}
 
-        {/* Column 3: Human-in-the-Loop Review & Audit Trail */}
-        <section className="rc-card">
-          <h2 style={{ margin: '0 0 12px', fontSize: '1.05rem' }}>
-            {isManualNeeded ? 'Chấm điểm thủ công (A2I Fallback)' : 'Đánh giá HR & Audit Trail'}
-          </h2>
+                  {existingReview && !isEditingReview && !isManualNeeded ? (
+                    <div className="rc-rating-box" style={{ marginBottom: 0 }}>
+                      <div className="rc-rating-head">
+                        <span className="rc-rating-label">Đánh giá hiện tại của bạn</span>
+                        <span className="rc-rating-pill">
+                          {existingReview.rating}/5 ·{' '}
+                          {existingReview.rating === 5
+                            ? 'Rất phù hợp'
+                            : existingReview.rating === 4
+                            ? 'Phù hợp'
+                            : existingReview.rating === 3
+                            ? 'Cân nhắc'
+                            : existingReview.rating === 2
+                            ? 'Ít phù hợp'
+                            : 'Chưa phù hợp'}
+                        </span>
+                      </div>
 
-          <form onSubmit={(e) => handleReviewSubmit(e, isManualNeeded)}>
+                      <div className="rc-star-row" style={{ marginBottom: '10px' }}>
+                        {[1, 2, 3, 4, 5].map((star) => {
+                          const active = (existingReview.rating || 0) >= star;
+                          return (
+                            <svg
+                              key={star}
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill={active ? '#f59e0b' : '#e2e8f0'}
+                              stroke={active ? '#d97706' : '#cbd5e1'}
+                              strokeWidth="1.5"
+                              aria-hidden="true"
+                            >
+                              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                            </svg>
+                          );
+                        })}
+                      </div>
+
+                      <div style={{ fontSize: '0.86rem', color: '#334155', lineHeight: 1.5, marginBottom: '12px' }}>
+                        {existingReview.comment || 'Chưa có ghi chú nhận xét.'}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="rc-btn"
+                        style={{ width: '100%' }}
+                        onClick={() => {
+                          setRating(existingReview.rating || 5);
+                          setComment(existingReview.comment || '');
+                          setIsEditingReview(true);
+                        }}
+                      >
+                        Chỉnh sửa đánh giá
+                      </button>
+                    </div>
+                  ) : (
+                    <form onSubmit={(e) => handleReviewSubmit(e, isManualNeeded)}>
             {isManualNeeded && (
               <div style={{ marginBottom: '12px', padding: '10px', background: 'var(--pill-warning-bg)', borderRadius: '8px' }}>
                 <div className="rc-form-group">
@@ -454,33 +576,52 @@ export const SideBySideReview: React.FC = () => {
               </div>
             )}
 
-            <div className="rc-form-group">
-              <label>Đánh giá sao (1–5)</label>
-              <select
-                value={rating}
-                onChange={(e) => setRating(Number(e.target.value))}
-                className="rc-select"
+            <div className="rc-rating-box">
+              <div className="rc-rating-head">
+                <span className="rc-rating-label">Đánh giá mức độ phù hợp</span>
+                <span className="rc-rating-pill">
+                  {rating}/5 ·{' '}
+                  {rating === 5
+                    ? 'Rất phù hợp'
+                    : rating === 4
+                    ? 'Phù hợp'
+                    : rating === 3
+                    ? 'Cân nhắc'
+                    : rating === 2
+                    ? 'Ít phù hợp'
+                    : 'Chưa phù hợp'}
+                </span>
+              </div>
+              <div
+                className="rc-star-row"
+                onMouseLeave={() => setHoverRating(null)}
               >
-                <option value={5}>5 sao - Rất phù hợp</option>
-                <option value={4}>4 sao - Phù hợp</option>
-                <option value={3}>3 sao - Cân nhắc</option>
-                <option value={2}>2 sao - Ít phù hợp</option>
-                <option value={1}>1 sao - Không phù hợp</option>
-              </select>
-            </div>
-
-            <div className="rc-form-group">
-              <label>Đề xuất tiếp theo</label>
-              <select
-                value={decision}
-                onChange={(e) => setDecision(e.target.value)}
-                className="rc-select"
-              >
-                <option value="SHORTLIST">Đưa vào danh sách ngắn</option>
-                <option value="INVITE_INTERVIEW">Mời phỏng vấn</option>
-                <option value="HOLD">Giữ hồ sơ chờ</option>
-                <option value="REJECT">Từ chối</option>
-              </select>
+                {[1, 2, 3, 4, 5].map((star) => {
+                  const active = (hoverRating ?? rating) >= star;
+                  return (
+                    <button
+                      key={star}
+                      type="button"
+                      className="rc-star-btn"
+                      aria-label={`${star} sao`}
+                      onMouseEnter={() => setHoverRating(star)}
+                      onClick={() => setRating(star)}
+                    >
+                      <svg
+                        width="28"
+                        height="28"
+                        viewBox="0 0 24 24"
+                        fill={active ? '#f59e0b' : '#e2e8f0'}
+                        stroke={active ? '#d97706' : '#cbd5e1'}
+                        strokeWidth="1.5"
+                        aria-hidden="true"
+                      >
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="rc-form-group">
@@ -494,54 +635,97 @@ export const SideBySideReview: React.FC = () => {
               />
             </div>
 
-            <button
-              type="submit"
-              className="rc-btn rc-btn-primary"
-              style={{ width: '100%' }}
-              disabled={submittingReview}
-            >
-              {submittingReview
-                ? 'Đang lưu...'
-                : isManualNeeded
-                ? `Lưu điểm thủ công (${techScore + expScore + eduScore + softScore}/100)`
-                : 'Lưu đánh giá HR'}
-            </button>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              {existingReview && isEditingReview && !isManualNeeded && (
+                <button
+                  type="button"
+                  className="rc-btn"
+                  onClick={() => {
+                    setRating(existingReview.rating || 5);
+                    setComment(existingReview.comment || '');
+                    setIsEditingReview(false);
+                  }}
+                >
+                  Hủy
+                </button>
+              )}
+              <button
+                type="submit"
+                className="rc-btn rc-btn-primary"
+                style={{ flex: 1 }}
+                disabled={submittingReview}
+              >
+                {submittingReview
+                  ? 'Đang lưu...'
+                  : isManualNeeded
+                  ? `Lưu điểm thủ công (${techScore + expScore + eduScore + softScore}/100)`
+                  : existingReview
+                  ? 'Cập nhật đánh giá'
+                  : 'Lưu đánh giá HR'}
+              </button>
+            </div>
           </form>
+                  )}
 
-          <div style={{ marginTop: '20px' }}>
-            <h3 style={{ fontSize: '0.95rem', margin: '0 0 8px' }}>
-              Đánh giá từ đội ngũ HR ({reviews.length})
+          <div className="rc-section-block">
+            <h3 className="rc-section-title">
+              <span>Đánh giá từ đội ngũ HR</span>
+              <span className="rc-pill">{reviews.length}</span>
             </h3>
             {reviews.length === 0 ? (
-              <p style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>Chưa có đánh giá nào.</p>
+              <p style={{ fontSize: '0.84rem', color: 'var(--muted)', margin: 0 }}>
+                Chưa có đánh giá nào.
+              </p>
             ) : (
               reviews.map((r) => (
-                <div key={r.SK} className="rc-audit-item">
-                  <strong>{r.reviewerName}</strong> · {r.rating}/5 · {r.decision}
-                  {r.comment && <div style={{ color: 'var(--muted)', marginTop: '4px' }}>{r.comment}</div>}
+                <div key={r.SK} className="rc-review-item-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <strong>{r.reviewerName}</strong>
+                    <span className="rc-rating-pill">{r.rating}/5</span>
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '3px' }}>
+                    {formatReviewDecision(r.decision)}
+                  </div>
+                  {r.comment && (
+                    <div style={{ color: '#334155', marginTop: '6px', lineHeight: 1.45 }}>
+                      {r.comment}
+                    </div>
+                  )}
                 </div>
               ))
             )}
           </div>
 
-          <div style={{ marginTop: '20px' }}>
-            <h3 style={{ fontSize: '0.95rem', margin: '0 0 8px' }}>
-              Nhật ký Audit Trail ({auditTrail.length})
+          <div className="rc-section-block">
+            <h3 className="rc-section-title">
+              <span>Nhật ký thao tác</span>
+              <span className="rc-pill">{auditTrail.length}</span>
             </h3>
             {auditTrail.length === 0 ? (
-              <p style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>Chưa có sự kiện nào.</p>
+              <p style={{ fontSize: '0.84rem', color: 'var(--muted)', margin: 0 }}>
+                Chưa có sự kiện nào.
+              </p>
             ) : (
-              auditTrail.map((a) => (
-                <div key={a.SK} className="rc-audit-item">
-                  <div>
-                    <strong>{a.action}</strong> ({a.actorRole})
+              <div className="rc-timeline">
+                {auditTrail.map((a) => (
+                  <div key={a.SK} className="rc-timeline-item">
+                    <span className="rc-timeline-dot" aria-hidden="true" />
+                    <div style={{ fontWeight: 600, color: '#0f172a' }}>
+                      {formatAuditAction(a.action)}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: '#64748b', marginTop: '2px' }}>
+                      {formatRoleLabel(a.actorRole)} · {new Date(a.timestamp).toLocaleString('vi-VN')}
+                    </div>
                   </div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{a.timestamp}</div>
-                </div>
-              ))
+                ))}
+              </div>
             )}
           </div>
-        </section>
+                </section>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

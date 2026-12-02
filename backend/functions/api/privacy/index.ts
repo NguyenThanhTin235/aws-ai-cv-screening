@@ -11,6 +11,7 @@ import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import { requireAuth, assertRole, AuthError } from '../../../shared/tenant-guard.js';
 import { logInfo } from '../../../shared/logger.js';
+import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 
 export type ConsentPurpose = 'TALENT_POOL' | 'EMAIL_NOTIFICATIONS' | 'AI_IMPROVEMENT';
 export type ConsentStatus = 'GRANTED' | 'REVOKED';
@@ -318,6 +319,21 @@ export async function handlePrivacy(
       );
 
       logInfo('DSR_DELETE_REQUEST_CREATED', { userId: user.userId, requestId });
+
+      await publishNotificationEvent({
+        eventType: 'DSR_REQUEST_CREATED',
+        idempotencyKey: `dsr_created_${requestId}`,
+        recipientRole: 'admin',
+        title: `Yêu cầu xóa dữ liệu cá nhân mới (${requestId})`,
+        summary: `Tài khoản ${user.email} vừa gửi yêu cầu thực thi quyền xóa dữ liệu DSR.`,
+        body: `Người dùng ${user.email} (${user.userId}) đã gửi yêu cầu xóa và ẩn danh hóa dữ liệu cá nhân theo NĐ 13/2023/NĐ-CP. Lý do: ${reason}.`,
+        category: 'SYSTEM',
+        severity: 'WARNING',
+        sendEmail: true,
+        mandatory: true,
+        actionUrl: '/admin',
+        metadata: { requestId, userId: user.userId, userEmail: user.email, reason }
+      });
 
       return successResponse(
         {

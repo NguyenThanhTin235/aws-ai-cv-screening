@@ -80,9 +80,9 @@ export const DlqIncidentManager: React.FC = () => {
     <div>
       <div className="ad-header">
         <div>
-          <h1 className="ad-title">Giám sát Dead-Letter Queue (DLQ Incident Manager)</h1>
+          <h1 className="ad-title">Giám sát Hàng đợi lỗi (DLQ)</h1>
           <p className="ad-subtitle">
-            Theo dõi thông điệp lỗi từ cv-portal-dev-cv-dlq và thực hiện Redrive về hàng đợi xử lý chính
+            Theo dõi các thông điệp xử lý lỗi và khôi phục về hàng đợi xử lý chính
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -95,42 +95,42 @@ export const DlqIncidentManager: React.FC = () => {
             disabled={busy || approximateCount === 0}
             onClick={handleRedriveAll}
           >
-            Redrive tất cả
+            Xử lý lại tất cả
           </button>
         </div>
       </div>
 
       {notice && (
-        <div className="ad-card" style={{ marginBottom: '16px', borderColor: '#095744', color: '#095744' }}>
+        <div className="ad-card" style={{ marginBottom: '16px', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}>
           {notice}
         </div>
       )}
       {error && (
-        <div className="ad-card" style={{ marginBottom: '16px', borderColor: '#dc2626', color: '#dc2626' }}>
+        <div className="ad-card" style={{ marginBottom: '16px', borderColor: '#b42318', color: '#b42318' }}>
           {error}
         </div>
       )}
 
       <div className="ad-stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))' }}>
         <div className="ad-card">
-          <div className="ad-stat-label">Tổng thông điệp trong DLQ</div>
-          <div className="ad-stat-value" style={{ color: approximateCount > 0 ? '#dc2626' : '#095744' }}>
+          <div className="ad-stat-label">Tổng thông điệp lỗi</div>
+          <div className="ad-stat-value" style={{ color: approximateCount > 0 ? '#b42318' : 'var(--color-primary)' }}>
             {approximateCount}
           </div>
-          <div className="ad-stat-sub">Ngưỡng CloudWatch Alarm: &gt;= 1</div>
+          <div className="ad-stat-sub">Ngưỡng cảnh báo tự động: từ 1 thông điệp</div>
         </div>
         <div className="ad-card">
-          <div className="ad-stat-label">Đang đọc kiểm tra (In-Flight)</div>
+          <div className="ad-stat-label">Đang được đọc kiểm tra</div>
           <div className="ad-stat-value">{inFlightCount}</div>
-          <div className="ad-stat-sub">VisibilityTimeout: 5s</div>
+          <div className="ad-stat-sub">Thời gian khóa đọc tạm thời: 5 giây</div>
         </div>
       </div>
 
-      {loading && <div className="ad-card">Đang đọc thông điệp từ SQS DLQ...</div>}
+      {loading && <div className="ad-card">Đang đọc thông điệp từ hàng đợi lỗi...</div>}
 
       {!loading && messages.length === 0 && (
         <div className="ad-card" style={{ textAlign: 'center', color: '#475569' }}>
-          Hàng đợi DLQ hiện đang sạch (0 thông điệp lỗi).
+          Hàng đợi lỗi hiện đang trống (0 thông điệp lỗi).
         </div>
       )}
 
@@ -139,7 +139,7 @@ export const DlqIncidentManager: React.FC = () => {
           <table className="ad-table">
             <thead>
               <tr>
-                <th>Message ID</th>
+                <th>Mã thông điệp</th>
                 <th>Số lần nhận</th>
                 <th>Nội dung tóm tắt</th>
                 <th>Thao tác</th>
@@ -187,7 +187,7 @@ export const DlqIncidentManager: React.FC = () => {
         <div className="ad-modal-backdrop" role="dialog" aria-modal="true">
           <div className="ad-modal">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h2 style={{ margin: 0, fontSize: '16px' }}>Payload thông điệp DLQ: {selectedPayload.messageId}</h2>
+              <h2 style={{ margin: 0, fontSize: '16px' }}>Chi tiết dữ liệu thông điệp lỗi: {selectedPayload.messageId}</h2>
               <button type="button" className="ad-btn" onClick={() => setSelectedPayload(null)}>
                 Đóng
               </button>

@@ -45,11 +45,19 @@ export function extractUserFromEvent(event: APIGatewayProxyEvent): AuthUser | nu
       role = 'recruiter';
     }
 
+    const userId =
+      claims.sub ||
+      claims.username ||
+      (event.requestContext.identity as { cognitoIdentityId?: string })?.cognitoIdentityId ||
+      '';
+    const derivedCompanyId =
+      claims['custom:company_id'] || (role === 'recruiter' && userId ? `comp_${userId}` : undefined);
+
     return {
-      userId: claims.sub || claims.username || (event.requestContext.identity as { cognitoIdentityId?: string })?.cognitoIdentityId || '',
+      userId,
       email: claims.email || '',
       role,
-      companyId: claims['custom:company_id'] || undefined,
+      companyId: derivedCompanyId,
       groups,
       fullName: claims.name || claims['custom:full_name'] || undefined
     };
@@ -119,4 +127,32 @@ export function assertCompanyAccess(user: AuthUser, targetCompanyId: string): vo
       'FORBIDDEN'
     );
   }
+}
+
+/**
+ * Enforce strict per-recruiter ownership on a Job record (prevents viewing/editing/deleting other recruiters' jobs)
+ */
+export function assertJobOwnership(user: AuthUser, job: Record<string, unknown>): void {
+  if (user.role === 'admin') {
+    return;
+  }
+
+  if (user.role !== 'recruiter') {
+    throw new AuthError('Chỉ nhà tuyển dụng hoặc quản trị viên mới có quyền thao tác tin tuyển dụng.', 403, 'FORBIDDEN');
+  }
+
+  const ownerId = typeof job.createdBy === 'string' ? job.createdBy : '';
+  if (ownerId) {
+    if (ownerId !== user.userId) {
+      throw new AuthError(
+        'Từ chối truy cập: Bạn không có quyền xem, sửa, xóa hoặc cập nhật tin tuyển dụng của nhà tuyển dụng khác.',
+        403,
+        'FORBIDDEN'
+      );
+    }
+    return;
+  }
+
+  // Fallback for legacy jobs created before createdBy was recorded
+  assertCompanyAccess(user, String(job.companyId || ''));
 }

@@ -1,10 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Link, Route, Routes } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { NotificationCenterPanel } from '../components/common/NotificationCenterPanel';
 import { api } from '../services/api';
 import { CandidateLeaderboard } from './recruiter/CandidateLeaderboard';
 import { SideBySideReview } from './recruiter/SideBySideReview';
 import { TalentPoolAnalytics } from './recruiter/TalentPoolAnalytics';
+import {
+  formatJobStatus,
+  formatModerationStatus,
+  formatJobLevel,
+  formatWorkplaceType
+} from '../utils/viLabels';
 import '../styles/recruiter-review.css';
 
 interface CompanyJobSummary {
@@ -28,6 +35,8 @@ interface CompanyJobSummary {
     culture: number;
   };
   status?: string;
+  moderationStatus?: string;
+  moderationReason?: string;
   createdAt?: string;
 }
 
@@ -69,41 +78,53 @@ const DEFAULT_FORM: JobFormState = {
 
 const RecruiterOverview: React.FC = () => {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [jobs, setJobs] = useState<CompanyJobSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteJob, setConfirmDeleteJob] = useState<CompanyJobSummary | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'CLOSED'>('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [savingJob, setSavingJob] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState<JobFormState>(DEFAULT_FORM);
 
-  const loadJobs = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (searchParams.get('create') === '1') {
+      setForm(DEFAULT_FORM);
+      setFormError(null);
+      setIsModalOpen(true);
+      searchParams.delete('create');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const loadJobs = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const companyId = user?.companyId;
-      const raw = companyId ? await api.getCompanyJobs(companyId) : await api.getJobs();
-      const list = Array.isArray(raw) ? raw : raw.items || [];
-      setJobs(list);
+      // Strictly fetch ONLY jobs created by the logged-in recruiter
+      const list = await api.getMyJobs();
+      setJobs(Array.isArray(list) ? list : []);
     } catch (err: any) {
-      setError(err?.message || 'Không thể tải danh sách tin tuyển dụng.');
+      setError(err?.message || 'Không thể tải danh sách tin tuyển dụng của bạn.');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  }, [user?.companyId]);
+  }, []);
 
   useEffect(() => {
     loadJobs();
   }, [loadJobs]);
-
-  const openCreateModal = () => {
-    setForm(DEFAULT_FORM);
-    setFormError(null);
-    setIsModalOpen(true);
-  };
 
   const openEditModal = (job: CompanyJobSummary) => {
     const jid = job.jobId || job.id;
@@ -180,13 +201,13 @@ const RecruiterOverview: React.FC = () => {
     try {
       if (form.editingId) {
         await api.updateJob(form.editingId, payload);
-        setNotice(`Đã cập nhật tin tuyển dụng: ${payload.title}`);
+        setNotice(`Đã cập nhật tin tuyển dụng: ${payload.title}. Tin đã chuyển sang trạng thái Chờ duyệt để quản trị viên xét duyệt lại.`);
       } else {
         await api.createJob(payload);
-        setNotice(`Đã đăng tin tuyển dụng mới: ${payload.title}`);
+        setNotice(`Đã đăng tin tuyển dụng mới: ${payload.title}. Tin đang chờ quản trị viên phê duyệt.`);
       }
       setIsModalOpen(false);
-      await loadJobs();
+      await loadJobs(true);
     } catch (err: any) {
       setFormError(err?.message || 'Không thể lưu tin tuyển dụng.');
     } finally {
@@ -202,8 +223,8 @@ const RecruiterOverview: React.FC = () => {
     setError(null);
     try {
       await api.updateJobStatus(jid, nextStatus);
-      setNotice(`Đã chuyển trạng thái tin "${job.title}" sang ${nextStatus}.`);
-      await loadJobs();
+      setNotice(`Đã chuyển trạng thái tin "${job.title}" sang ${formatJobStatus(nextStatus)}.`);
+      await loadJobs(true);
     } catch (err: any) {
       setError(err?.message || 'Không thể cập nhật trạng thái tin tuyển dụng.');
     } finally {
@@ -211,25 +232,89 @@ const RecruiterOverview: React.FC = () => {
     }
   };
 
+  const handleDeleteJob = async () => {
+    if (!confirmDeleteJob) return;
+    const jid = confirmDeleteJob.jobId || confirmDeleteJob.id;
+    setDeletingId(jid);
+    setNotice(null);
+    setError(null);
+    try {
+      await api.deleteJob(jid);
+      setNotice(`Đã xóa tin tuyển dụng "${confirmDeleteJob.title}".`);
+      setConfirmDeleteJob(null);
+      await loadJobs(true);
+    } catch (err: any) {
+      setError(err?.message || 'Không thể xóa tin tuyển dụng.');
+      setConfirmDeleteJob(null);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const openCount = useMemo(() => jobs.filter((j) => (j.status || 'OPEN') === 'OPEN').length, [jobs]);
+  const closedCount = useMemo(() => jobs.filter((j) => j.status === 'CLOSED').length, [jobs]);
+
+  const filteredJobs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return jobs.filter((j) => {
+      const st = j.status || 'OPEN';
+      if (statusFilter !== 'ALL' && st !== statusFilter) return false;
+      if (!q) return true;
+      const city = typeof j.location === 'string' ? j.location : j.location?.city || '';
+      return j.title?.toLowerCase().includes(q) || city.toLowerCase().includes(q);
+    });
+  }, [jobs, statusFilter, searchTerm]);
+
   return (
-    <div className="rc-page">
-      <div className="rc-header">
-        <div>
-          <h1 className="rc-title">Cổng Nhà tuyển dụng & Sàng lọc AI</h1>
-          <p className="rc-subtitle">
-            {user?.companyName || 'Doanh nghiệp'} · Quản lý tin tuyển dụng, Rubric 100đ, bảng xếp hạng AI và kho tài năng
-          </p>
+    <div style={{ padding: 0 }}>
+      <div className="rc-kpi-grid">
+        <div className="rc-kpi-card">
+          <div className="rc-kpi-label">Tổng tin của tôi</div>
+          <div className="rc-kpi-value">{jobs.length}</div>
         </div>
-        <div className="rc-actions">
-          <button type="button" className="rc-btn rc-btn-primary" onClick={openCreateModal}>
-            Đăng tin tuyển dụng mới
+        <div className="rc-kpi-card">
+          <div className="rc-kpi-label">Đang mở tuyển</div>
+          <div className="rc-kpi-value" style={{ color: 'var(--color-primary)' }}>{openCount}</div>
+        </div>
+        <div className="rc-kpi-card">
+          <div className="rc-kpi-label">Đã đóng</div>
+          <div className="rc-kpi-value" style={{ color: '#64748b' }}>{closedCount}</div>
+        </div>
+      </div>
+
+      <div className="rc-toolbar">
+        <div className="rc-filter-tabs" role="tablist" aria-label="Lọc trạng thái tin tuyển dụng">
+          <button
+            type="button"
+            className={`rc-filter-tab ${statusFilter === 'ALL' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('ALL')}
+          >
+            Tất cả ({jobs.length})
           </button>
-          <Link to="/recruiter/talent-pool" className="rc-btn">
-            Kho tài năng & Skill Gap
-          </Link>
-          <Link to="/" className="rc-btn">
-            Xem cổng việc làm
-          </Link>
+          <button
+            type="button"
+            className={`rc-filter-tab ${statusFilter === 'OPEN' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('OPEN')}
+          >
+            Đang mở ({openCount})
+          </button>
+          <button
+            type="button"
+            className={`rc-filter-tab ${statusFilter === 'CLOSED' ? 'active' : ''}`}
+            onClick={() => setStatusFilter('CLOSED')}
+          >
+            Đã đóng ({closedCount})
+          </button>
+        </div>
+
+        <div style={{ minWidth: '240px', flex: '0 1 320px' }}>
+          <input
+            type="search"
+            className="rc-input"
+            placeholder="Tìm theo vị trí hoặc địa điểm..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
         </div>
       </div>
 
@@ -244,89 +329,165 @@ const RecruiterOverview: React.FC = () => {
       {!loading && error && (
         <div className="rc-state-box error">
           <p>{error}</p>
-          <button type="button" className="rc-btn" onClick={loadJobs}>
+          <button type="button" className="rc-btn" onClick={() => loadJobs(false)}>
             Thử lại
           </button>
         </div>
       )}
 
-      {!loading && !error && jobs.length === 0 && (
+      {!loading && !error && filteredJobs.length === 0 && (
         <div className="rc-state-box">
-          Chưa có tin tuyển dụng nào cho doanh nghiệp của bạn. Hãy bấm "Đăng tin tuyển dụng mới" để bắt đầu.
+          {jobs.length === 0
+            ? 'Bạn chưa đăng tin tuyển dụng nào. Hãy bấm "Đăng tin tuyển dụng mới" để bắt đầu.'
+            : 'Không có tin tuyển dụng nào khớp với bộ lọc hiện tại.'}
         </div>
       )}
 
-      {!loading && !error && jobs.length > 0 && (
-        <div className="rc-table-wrap">
-          <table className="rc-table">
-            <thead>
-              <tr>
-                <th>Vị trí tuyển dụng</th>
-                <th>Địa điểm</th>
-                <th>Rubric</th>
-                <th>Trạng thái</th>
-                <th>Thao tác</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map((job) => {
-                const jid = job.jobId || job.id;
-                const city =
-                  typeof job.location === 'string'
-                    ? job.location
-                    : job.location?.city || 'Toàn quốc';
-                const rw = job.rubricWeights;
-                return (
-                  <tr key={jid}>
-                    <td>
-                      <strong>{job.title}</strong>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
-                        {job.companyName || user?.companyName || ''}
-                      </div>
-                    </td>
-                    <td>{city}</td>
-                    <td style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
-                      {rw ? `${rw.skills}/${rw.experience}/${rw.education}/${rw.culture}` : '40/30/15/15'}
-                    </td>
-                    <td>
-                      <span className={`rc-pill ${job.status === 'OPEN' ? 'rc-pill-positive' : ''}`}>
-                        {job.status || 'OPEN'}
+      {!loading && !error && filteredJobs.length > 0 && (
+        <div className="rc2-job-grid">
+          {filteredJobs.map((job) => {
+            const jid = job.jobId || job.id;
+            const city =
+              typeof job.location === 'string'
+                ? job.location
+                : job.location?.city || 'Toàn quốc';
+            const sal =
+              typeof job.salary === 'string'
+                ? job.salary
+                : job.salary?.salaryText || 'Thỏa thuận';
+            const rw = job.rubricWeights || { skills: 40, experience: 30, education: 15, culture: 15 };
+            const skills = Array.isArray(job.skills) ? job.skills.slice(0, 4) : [];
+
+            return (
+              <article key={jid} className="rc2-job-card">
+                <div className="rc2-job-card-top">
+                  <div>
+                    <h2 className="rc2-job-title">{job.title}</h2>
+                    <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '3px' }}>
+                      {job.companyName || user?.companyName || 'Doanh nghiệp tuyển dụng'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <span className={`rc-pill ${job.status === 'OPEN' ? 'rc-pill-positive' : ''}`}>
+                      {formatJobStatus(job.status)}
+                    </span>
+                    <span
+                      className={`rc-pill ${
+                        (job.moderationStatus || 'APPROVED') === 'APPROVED'
+                          ? 'rc-pill-positive'
+                          : job.moderationStatus === 'SUSPENDED'
+                          ? 'rc-pill-danger'
+                          : ''
+                      }`}
+                      style={
+                        job.moderationStatus === 'PENDING'
+                          ? { backgroundColor: '#fffbeb', color: '#92400e', border: '1px solid #fde68a' }
+                          : undefined
+                      }
+                    >
+                      {formatModerationStatus(job.moderationStatus || 'APPROVED')}
+                    </span>
+                  </div>
+                </div>
+
+                {job.moderationStatus === 'PENDING' && (
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      backgroundColor: '#fffbeb',
+                      border: '1px solid #fde68a',
+                      color: '#92400e',
+                      fontSize: '12.5px',
+                      fontWeight: 500
+                    }}
+                  >
+                    Tin tuyển dụng đang chờ quản trị viên phê duyệt trước khi hiển thị công khai.
+                  </div>
+                )}
+
+                {job.moderationStatus === 'SUSPENDED' && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      backgroundColor: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#991b1b',
+                      fontSize: '12.5px',
+                      lineHeight: 1.5
+                    }}
+                  >
+                    <strong>Tin đang bị quản trị viên tạm khóa.</strong>{' '}
+                    Lý do: {job.moderationReason || 'Cần rà soát lại nội dung tin tuyển dụng.'} Vui lòng nhấn Chỉnh sửa để cập nhật và gửi duyệt lại.
+                  </div>
+                )}
+
+                <div className="rc2-job-meta">
+                  <span className="rc2-meta-chip">{city}</span>
+                  <span className="rc2-meta-chip">{formatJobLevel(job.level)}</span>
+                  <span className="rc2-meta-chip">{formatWorkplaceType(job.workplaceType)}</span>
+                  <span className="rc2-meta-chip">{sal}</span>
+                </div>
+
+                {skills.length > 0 && (
+                  <div className="rc2-skill-row">
+                    {skills.map((skill) => (
+                      <span key={skill} className="rc2-skill-chip">
+                        {skill}
                       </span>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        <Link
-                          to={`/recruiter/jobs/${jid}/leaderboard`}
-                          className="rc-btn rc-btn-primary"
-                        >
-                          Mở bảng xếp hạng AI
-                        </Link>
-                        <button
-                          type="button"
-                          className="rc-btn"
-                          onClick={() => openEditModal(job)}
-                        >
-                          Chỉnh sửa
-                        </button>
-                        <button
-                          type="button"
-                          className="rc-btn"
-                          disabled={togglingId === jid}
-                          onClick={() => handleToggleStatus(job)}
-                        >
-                          {togglingId === jid
-                            ? 'Đang lưu...'
-                            : job.status === 'CLOSED'
-                            ? 'Mở lại'
-                            : 'Đóng tin'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rc2-rubric-box">
+                  <span>Ma trận Rubric AI</span>
+                  <strong>
+                    Kỹ năng {rw.skills}% · Kinh nghiệm {rw.experience}% · Học vấn {rw.education}% · Mềm {rw.culture}%
+                  </strong>
+                </div>
+
+                <div className="rc2-card-actions">
+                  <Link
+                    to={`/recruiter/jobs/${jid}/leaderboard`}
+                    className="rc-btn rc-btn-primary"
+                  >
+                    Danh sách ứng viên
+                  </Link>
+                  <button
+                    type="button"
+                    className="rc-btn"
+                    onClick={() => openEditModal(job)}
+                  >
+                    {job.moderationStatus === 'SUSPENDED' ? 'Chỉnh sửa & Gửi duyệt lại' : 'Chỉnh sửa'}
+                  </button>
+                  <button
+                    type="button"
+                    className="rc-btn"
+                    disabled={togglingId === jid || job.moderationStatus === 'SUSPENDED'}
+                    title={job.moderationStatus === 'SUSPENDED' ? 'Tin đang bị quản trị viên tạm khóa' : undefined}
+                    onClick={() => handleToggleStatus(job)}
+                  >
+                    {togglingId === jid
+                      ? 'Đang lưu...'
+                      : job.moderationStatus === 'SUSPENDED'
+                      ? 'Đang bị khóa'
+                      : job.status === 'CLOSED'
+                      ? 'Mở lại'
+                      : 'Đóng tin'}
+                  </button>
+                  <button
+                    type="button"
+                    className="rc-btn rc-btn-danger"
+                    disabled={deletingId === jid}
+                    onClick={() => setConfirmDeleteJob(job)}
+                  >
+                    {deletingId === jid ? 'Đang xóa...' : 'Xóa tin'}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
 
@@ -541,17 +702,121 @@ const RecruiterOverview: React.FC = () => {
           </div>
         </div>
       )}
+      {confirmDeleteJob && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1000
+          }}
+        >
+          <div className="rc-card" style={{ maxWidth: '440px', width: '100%' }}>
+            <h2 style={{ margin: '0 0 10px', fontSize: '1.1rem' }}>Xác nhận xóa tin tuyển dụng</h2>
+            <p style={{ margin: '0 0 18px', fontSize: '0.9rem', color: 'var(--muted)', lineHeight: 1.5 }}>
+              Bạn có chắc chắn muốn xóa tin tuyển dụng "{confirmDeleteJob.title}"? Hành động này không thể hoàn tác.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="rc-btn"
+                onClick={() => setConfirmDeleteJob(null)}
+                disabled={!!deletingId}
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                className="rc-btn rc-btn-danger"
+                onClick={handleDeleteJob}
+                disabled={!!deletingId}
+              >
+                {deletingId ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
 export const RecruiterDashboard: React.FC = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const isJobsSection =
+    location.pathname === '/recruiter' ||
+    location.pathname === '/recruiter/' ||
+    location.pathname.startsWith('/recruiter/jobs') ||
+    location.pathname.startsWith('/recruiter/applications');
+
+  const isTalentPoolSection = location.pathname.startsWith('/recruiter/talent-pool');
+  const isSkillGapSection = location.pathname.startsWith('/recruiter/skill-gap');
+
   return (
-    <Routes>
-      <Route index element={<RecruiterOverview />} />
-      <Route path="jobs/:jobId/leaderboard" element={<CandidateLeaderboard />} />
-      <Route path="applications/:applicationId/review" element={<SideBySideReview />} />
-      <Route path="talent-pool" element={<TalentPoolAnalytics />} />
-    </Routes>
+    <div className="rc2-workspace">
+      <div className="rc2-container">
+        <nav
+          className="rc2-tab-bar"
+          aria-label="Điều hướng nhà tuyển dụng"
+          style={{ alignItems: 'center' }}
+        >
+          <NavLink
+            to="/recruiter"
+            end
+            className={`rc2-tab-link ${isJobsSection ? 'active' : ''}`}
+          >
+            Tin tuyển dụng của tôi
+          </NavLink>
+          <NavLink
+            to="/recruiter/talent-pool"
+            className={`rc2-tab-link ${isTalentPoolSection ? 'active' : ''}`}
+          >
+            Kho tài năng
+          </NavLink>
+          <NavLink
+            to="/recruiter/skill-gap"
+            className={`rc2-tab-link ${isSkillGapSection ? 'active' : ''}`}
+          >
+            Phân tích Skill Gap
+          </NavLink>
+          <button
+            type="button"
+            onClick={() => navigate('/recruiter?create=1')}
+            style={{
+              marginLeft: 'auto',
+              padding: '9px 16px',
+              borderRadius: '8px',
+              border: 'none',
+              backgroundColor: 'var(--color-primary)',
+              color: 'var(--color-on-primary)',
+              fontSize: '0.875rem',
+              fontWeight: 700,
+              cursor: 'pointer'
+            }}
+          >
+            Đăng tin tuyển dụng mới
+          </button>
+        </nav>
+
+        <main>
+          <Routes>
+            <Route index element={<RecruiterOverview />} />
+            <Route path="jobs/:jobId/leaderboard" element={<CandidateLeaderboard />} />
+            <Route path="applications/:applicationId/review" element={<SideBySideReview />} />
+            <Route path="talent-pool" element={<TalentPoolAnalytics mode="talent-pool" />} />
+            <Route path="skill-gap" element={<TalentPoolAnalytics mode="skill-gap" />} />
+            <Route path="notifications" element={<NotificationCenterPanel title="Thông báo tuyển dụng" />} />
+          </Routes>
+        </main>
+      </div>
+    </div>
   );
 };

@@ -21,7 +21,7 @@
 /* Hero Section */
 .jb-hero {
   position: relative;
-  background-color: #0b342b;
+  background-color: var(--color-primary-darker);
   padding: 56px 0 44px 0;
   border-bottom: 1px solid var(--border, #eaeaea);
   color: #ffffff;
@@ -89,7 +89,7 @@
 
 .jb-hero-tab.active {
   background-color: #ffffff;
-  color: #003e2f;
+  color: var(--color-primary-darker);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
   font-weight: 700;
 }
@@ -97,8 +97,8 @@
 .jb-hero-tab-badge {
   font-size: 10.5px;
   font-weight: 700;
-  background-color: #acf1d7;
-  color: #003e2f;
+  background-color: var(--color-primary-ink-light);
+  color: var(--color-primary-darker);
   padding: 2px 8px;
   border-radius: 9999px;
   letter-spacing: 0.02em;
@@ -141,7 +141,7 @@
 .jb-input-field:focus-within {
   background-color: var(--color-surface-container-lowest);
   border-color: var(--color-primary-container);
-  box-shadow: 0 0 0 3px rgba(9, 87, 68, 0.15);
+  box-shadow: 0 0 0 3px var(--color-primary-alpha-10);
 }
 
 .jb-input-field input,
@@ -508,7 +508,7 @@
 }
 
 .jb-salary-preset-btn.active {
-  background-color: rgba(9, 87, 68, 0.1);
+  background-color: var(--color-primary-alpha-10);
   border-color: var(--color-primary-container);
   color: var(--color-primary-container);
   font-weight: 600;
@@ -629,7 +629,7 @@
 .jb-status-pill {
   padding: 3px 10px;
   border-radius: var(--radius-full);
-  background-color: rgba(9, 87, 68, 0.08);
+  background-color: var(--color-primary-alpha-10);
   color: var(--color-primary-container);
   font-size: 12px;
   font-weight: 600;
@@ -756,7 +756,7 @@
   gap: 6px;
   padding: 6px 12px;
   border-radius: var(--radius-full);
-  background-color: rgba(9, 87, 68, 0.1);
+  background-color: var(--color-primary-alpha-10);
   color: var(--color-primary-container);
   font-size: 13px;
   font-weight: 700;
@@ -1160,7 +1160,7 @@
 .jb-loc-trigger.open {
   background-color: var(--color-surface-container-lowest);
   border-color: var(--color-primary-container);
-  box-shadow: 0 0 0 3px rgba(9, 87, 68, 0.15);
+  box-shadow: 0 0 0 3px var(--color-primary-alpha-10);
 }
 
 .jb-loc-trigger-content {
@@ -1277,7 +1277,7 @@
 
 .jb-loc-radio-pill.active {
   border-color: var(--color-primary-container);
-  background-color: rgba(9, 87, 68, 0.08);
+  background-color: var(--color-primary-alpha-10);
   color: var(--color-primary-container);
   font-weight: 600;
 }
@@ -1409,7 +1409,7 @@
 }
 
 .jb-loc-item-row.focused {
-  background-color: rgba(9, 87, 68, 0.1);
+  background-color: var(--color-primary-alpha-10);
   font-weight: 600;
   color: var(--color-primary-container);
 }
@@ -1611,7 +1611,7 @@
   gap: 5px;
   font-size: 15px;
   font-weight: 700;
-  color: #059669;
+  color: var(--color-primary);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1680,7 +1680,7 @@
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  border: 1.5px solid #10b981;
+  border: 1.5px solid var(--color-primary);
   background-color: transparent;
   display: inline-flex;
   align-items: center;
@@ -1691,12 +1691,12 @@
 }
 
 .jb-compact-heart-btn:hover {
-  background-color: #ecfdf5;
-  border-color: #059669;
+  background-color: var(--color-primary-light);
+  border-color: var(--color-primary-dark);
   transform: scale(1.08);
 }
 
 .jb-compact-heart-btn.active {
-  background-color: #ecfdf5;
-  border-color: #059669;
+  background-color: var(--color-primary-light);
+  border-color: var(--color-primary);
 }

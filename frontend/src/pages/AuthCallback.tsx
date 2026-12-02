@@ -193,7 +193,7 @@ export const AuthCallback: React.FC = () => {
                 width: '40px',
                 height: '40px',
                 border: '3px solid #e2e8f0',
-                borderTopColor: '#095744',
+                borderTopColor: 'var(--color-primary)',
                 borderRadius: '50%',
                 margin: '0 auto 16px'
               }}

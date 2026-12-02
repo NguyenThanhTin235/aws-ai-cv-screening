@@ -23,6 +23,7 @@ import {
   buildInterviewInviteEmail,
   buildRejectionEmail
 } from '../../../shared/email/templates.js';
+import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 import {
   requireAuth,
   assertRole,
@@ -342,6 +343,40 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         }
       }
 
+      await Promise.allSettled([
+        publishNotificationEvent({
+          eventType: 'APPLICATION_SUBMITTED',
+          idempotencyKey: `app_submitted_${applicationId}`,
+          recipientUserId: user.userId,
+          recipientRole: 'candidate',
+          recipientEmail: user.email,
+          recipientName: candidateName,
+          title: `Đã tiếp nhận hồ sơ: ${String(job.title || 'Vị trí tuyển dụng')}`,
+          summary: `Hồ sơ ứng tuyển tại ${String(job.companyName || 'Doanh nghiệp')} đã được gửi thành công.`,
+          body: `Hệ thống đã tiếp nhận hồ sơ (${targetCvName}) cho vị trí ${String(job.title || '')} tại ${String(job.companyName || '')}. Hồ sơ đang được quét bảo mật và chấm điểm AI tự động.`,
+          category: 'APPLICATION',
+          severity: 'SUCCESS',
+          sendEmail: true,
+          actionUrl: '/candidate',
+          metadata: { applicationId, jobId, jobTitle: job.title, companyName: job.companyName }
+        }),
+        publishNotificationEvent({
+          eventType: 'NEW_APPLICATION_RECEIVED',
+          idempotencyKey: `new_app_${applicationId}`,
+          recipientUserId: job.createdBy ? String(job.createdBy) : undefined,
+          recipientRole: 'recruiter',
+          companyId: String(job.companyId || ''),
+          title: `Ứng viên mới nộp hồ sơ: ${String(job.title || '')}`,
+          summary: `${candidateName} vừa ứng tuyển vào vị trí ${String(job.title || '')}.`,
+          body: `Ứng viên ${candidateName} (${user.email}) vừa nộp tệp ${targetCvName} cho tin tuyển dụng ${String(job.title || '')}. Hệ thống AI đang phân tích mức độ phù hợp.`,
+          category: 'APPLICATION',
+          severity: 'INFO',
+          sendEmail: true,
+          actionUrl: `/recruiter/jobs/${jobId}/leaderboard`,
+          metadata: { applicationId, jobId, jobTitle: job.title, candidateName }
+        })
+      ]);
+
       return successResponse(
         {
           applicationId,
@@ -410,6 +445,21 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
           }
         })
       );
+
+      await publishNotificationEvent({
+        eventType: 'APPLICATION_WITHDRAWN',
+        idempotencyKey: `app_withdrawn_${applicationId}_${now}`,
+        recipientRole: 'recruiter',
+        companyId: String(app.companyId || ''),
+        title: `Ứng viên rút đơn ứng tuyển: ${String(app.jobTitle || '')}`,
+        summary: `${String(app.candidateName || 'Ứng viên')} đã chủ động rút hồ sơ.`,
+        body: `Ứng viên ${String(app.candidateName || '')} đã rút đơn ứng tuyển khỏi vị trí ${String(app.jobTitle || '')} vào lúc ${now}.`,
+        category: 'APPLICATION',
+        severity: 'WARNING',
+        sendEmail: false,
+        actionUrl: `/recruiter/jobs/${String(app.jobId || '')}/leaderboard`,
+        metadata: { applicationId, jobId: app.jobId, jobTitle: app.jobTitle }
+      });
 
       return successResponse({
         applicationId,
@@ -659,6 +709,32 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
           });
           emailSent = mailRes.sent;
         }
+      }
+
+      if (app.candidateId && app.candidateId !== 'ANONYMIZED_USER') {
+        const isInvite = ['INVITED', 'SHORTLISTED', 'APPROVED', 'DUYỆT HỒ SƠ'].includes(upperStatus);
+        const isReject = ['REJECTED', 'CHƯA PHÙ HỢP'].includes(upperStatus);
+        const isViewedOnly = upperStatus === 'VIEWED';
+        await publishNotificationEvent({
+          eventType: isInvite ? 'INTERVIEW_INVITED' : 'APPLICATION_STATUS_CHANGED',
+          idempotencyKey: `app_status_${applicationId}_${upperStatus}_${now}`,
+          recipientUserId: String(app.candidateId),
+          recipientRole: 'candidate',
+          recipientEmail: app.candidateEmail ? String(app.candidateEmail) : undefined,
+          recipientName: app.candidateName ? String(app.candidateName) : undefined,
+          title: isInvite
+            ? `Mời phỏng vấn: ${String(app.jobTitle || '')}`
+            : `Cập nhật trạng thái hồ sơ: ${String(app.jobTitle || '')}`,
+          summary: statusMessage || `Trạng thái hồ sơ tại ${String(app.companyName || 'Doanh nghiệp')}: ${targetStatus}`,
+          body: isInvite
+            ? `Hồ sơ của bạn cho vị trí ${String(app.jobTitle || '')} tại ${String(app.companyName || '')} đã vượt qua vòng sơ loại. ${statusMessage || 'Vui lòng chú ý email trong vòng 2-3 ngày tới để nắm thông tin về buổi phỏng vấn.'}`
+            : `Hồ sơ ứng tuyển vị trí ${String(app.jobTitle || '')} tại ${String(app.companyName || '')} đã được cập nhật trạng thái: ${statusMessage || targetStatus}.`,
+          category: isInvite ? 'INTERVIEW' : 'APPLICATION',
+          severity: isInvite ? 'SUCCESS' : isReject ? 'WARNING' : 'INFO',
+          sendEmail: !isViewedOnly && !isInvite && !isReject,
+          actionUrl: '/candidate',
+          metadata: { applicationId, jobId: app.jobId, status: targetStatus, companyName: app.companyName }
+        });
       }
 
       return successResponse({

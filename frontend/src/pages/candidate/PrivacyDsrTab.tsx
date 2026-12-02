@@ -177,7 +177,7 @@ export const PrivacyDsrTab: React.FC = () => {
                 setTalentPool(e.target.checked);
                 handleToggleConsent('TALENT_POOL', e.target.checked);
               }}
-              style={{ width: '18px', height: '18px', accentColor: '#095744' }}
+              style={{ width: '18px', height: '18px', accentColor: 'var(--color-primary)' }}
             />
           </label>
 
@@ -198,7 +198,7 @@ export const PrivacyDsrTab: React.FC = () => {
                 setEmailNotifications(e.target.checked);
                 handleToggleConsent('EMAIL_NOTIFICATIONS', e.target.checked);
               }}
-              style={{ width: '18px', height: '18px', accentColor: '#095744' }}
+              style={{ width: '18px', height: '18px', accentColor: 'var(--color-primary)' }}
             />
           </label>
 
@@ -219,7 +219,7 @@ export const PrivacyDsrTab: React.FC = () => {
                 setAiImprovement(e.target.checked);
                 handleToggleConsent('AI_IMPROVEMENT', e.target.checked);
               }}
-              style={{ width: '18px', height: '18px', accentColor: '#095744' }}
+              style={{ width: '18px', height: '18px', accentColor: 'var(--color-primary)' }}
             />
           </label>
         </div>
@@ -261,7 +261,7 @@ export const PrivacyDsrTab: React.FC = () => {
           className="cd-btn-secondary"
           disabled={exporting}
           onClick={handleExportJson}
-          style={{ borderColor: '#095744', color: '#095744' }}
+          style={{ borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}
         >
           {exporting ? 'Đang xuất dữ liệu...' : 'Tải xuống dữ liệu của tôi (.JSON)'}
         </button>

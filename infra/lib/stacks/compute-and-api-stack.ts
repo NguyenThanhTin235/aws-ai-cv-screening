@@ -4,6 +4,7 @@ import { Construct } from 'constructs';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
@@ -75,6 +76,23 @@ export class ComputeAndApiStack extends cdk.Stack {
           'X-Mock-Company-Id'
         ]
       }
+    });
+
+    const corsGatewayResponseHeaders = {
+      'Access-Control-Allow-Origin': "'*'",
+      'Access-Control-Allow-Headers':
+        "'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token,X-Trace-Id,X-Mock-User-Email,X-Mock-User-Role,X-Mock-User-Id,X-Mock-Company-Id'",
+      'Access-Control-Allow-Methods': "'OPTIONS,GET,PUT,POST,DELETE,PATCH,HEAD'"
+    };
+
+    this.restApi.addGatewayResponse('Default4xxGatewayResponse', {
+      type: apigateway.ResponseType.DEFAULT_4XX,
+      responseHeaders: corsGatewayResponseHeaders
+    });
+
+    this.restApi.addGatewayResponse('Default5xxGatewayResponse', {
+      type: apigateway.ResponseType.DEFAULT_5XX,
+      responseHeaders: corsGatewayResponseHeaders
     });
 
     // 2. Cognito User Pools Authorizer
@@ -420,11 +438,17 @@ export class ComputeAndApiStack extends cdk.Stack {
     // POST /api/v1/jobs (Recruiter: create new JD with Rubric)
     jobsResource.addMethod('POST', new apigateway.LambdaIntegration(this.jobsFunction), cognitoAuthMethodOptions);
 
+    // GET /api/v1/jobs/my (Recruiter: list strictly own jobs)
+    const jobsMyResource = jobsResource.addResource('my');
+    jobsMyResource.addMethod('GET', new apigateway.LambdaIntegration(this.jobsFunction), cognitoAuthMethodOptions);
+
     const jobIdResource = jobsResource.addResource('{id}');
     // GET /api/v1/jobs/{id} (Public: job detail)
     jobIdResource.addMethod('GET', new apigateway.LambdaIntegration(this.jobsFunction));
     // PUT /api/v1/jobs/{id} (Recruiter: update JD)
     jobIdResource.addMethod('PUT', new apigateway.LambdaIntegration(this.jobsFunction), cognitoAuthMethodOptions);
+    // DELETE /api/v1/jobs/{id} (Recruiter: delete own JD)
+    jobIdResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.jobsFunction), cognitoAuthMethodOptions);
 
     // PATCH /api/v1/jobs/{id}/status (Recruiter: toggle OPEN/CLOSED)
     const jobStatusResource = jobIdResource.addResource('status');
@@ -573,6 +597,148 @@ export class ComputeAndApiStack extends cdk.Stack {
     adminDsrApproveResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
     const adminDsrRejectResource = adminDsrIdResource.addResource('reject');
     adminDsrRejectResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    // 4.9b Admin System Configuration & CMS Routes: /api/v1/admin/system/*
+    const adminSystemResource = adminResource.addResource('system');
+    const adminSiteConfigResource = adminSystemResource.addResource('site-config');
+    adminSiteConfigResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    adminSiteConfigResource.addMethod('PUT', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    const adminCmsResource = adminSystemResource.addResource('cms');
+    const adminCmsContactResource = adminCmsResource.addResource('contact');
+    adminCmsContactResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    adminCmsContactResource.addMethod('PUT', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    const adminCmsArticlesResource = adminCmsResource.addResource('articles');
+    adminCmsArticlesResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    adminCmsArticlesResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    const adminCmsArticleIdResource = adminCmsArticlesResource.addResource('{id}');
+    adminCmsArticleIdResource.addMethod('PUT', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+    adminCmsArticleIdResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
+
+    // 4.10 Public Site Config & CMS Routes (No Auth): /api/v1/public/*
+    const publicResource = v1Resource.addResource('public');
+    const publicSiteConfigResource = publicResource.addResource('site-config');
+    publicSiteConfigResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction));
+
+    const publicCmsResource = publicResource.addResource('cms');
+    const publicCmsContactResource = publicCmsResource.addResource('contact');
+    publicCmsContactResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction));
+
+    const publicCmsArticlesResource = publicCmsResource.addResource('articles');
+    publicCmsArticlesResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction));
+
+    const publicCmsArticleIdResource = publicCmsArticlesResource.addResource('{id}');
+    publicCmsArticleIdResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction));
+
+    const publicCmsArticleViewResource = publicCmsArticleIdResource.addResource('view');
+    publicCmsArticleViewResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction));
+
+    // 4.11 Centralized Notification Queue, Dispatcher Worker & REST API
+    const notificationDlq = new sqs.Queue(this, 'NotificationDlq', {
+      queueName: `${config.projectName}-${config.stage}-notification-dlq`,
+      retentionPeriod: cdk.Duration.days(14)
+    });
+
+    const notificationQueue = new sqs.Queue(this, 'NotificationQueue', {
+      queueName: `${config.projectName}-${config.stage}-notification-queue`,
+      visibilityTimeout: cdk.Duration.seconds(60),
+      deadLetterQueue: {
+        queue: notificationDlq,
+        maxReceiveCount: 3
+      }
+    });
+
+    const notificationDispatcherFn = new nodejs.NodejsFunction(this, 'NotificationDispatcherFunction', {
+      functionName: `${config.projectName}-${config.stage}-notification-dispatcher`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/worker/notification-dispatcher/index.ts'),
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 512,
+      environment: {
+        TABLE_NAME: mainTable.tableName,
+        STAGE: config.stage,
+        SES_SENDER_EMAIL: 'tinthanhn81@gmail.com',
+        WS_API_ENDPOINT: props.webSocketCallbackUrl || ''
+      },
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node20',
+        externalModules: ['@aws-sdk/*']
+      }
+    });
+    mainTable.grantReadWriteData(notificationDispatcherFn);
+    notificationDispatcherFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowNotificationDispatcherSesAndWs',
+        actions: ['ses:SendEmail', 'ses:SendRawEmail', 'execute-api:ManageConnections'],
+        resources: ['*']
+      })
+    );
+    notificationDispatcherFn.addEventSource(
+      new SqsEventSource(notificationQueue, {
+        batchSize: 10,
+        reportBatchItemFailures: true
+      })
+    );
+
+    const notificationsApiFn = new nodejs.NodejsFunction(this, 'NotificationsFunction', {
+      functionName: `${config.projectName}-${config.stage}-notifications-api`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/notifications/index.ts'),
+      timeout: cdk.Duration.seconds(15),
+      memorySize: 256,
+      environment: {
+        TABLE_NAME: mainTable.tableName,
+        STAGE: config.stage
+      },
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node20',
+        externalModules: ['@aws-sdk/*']
+      }
+    });
+    mainTable.grantReadWriteData(notificationsApiFn);
+
+    const notificationsResource = v1Resource.addResource('notifications');
+    notificationsResource.addMethod('GET', new apigateway.LambdaIntegration(notificationsApiFn), cognitoAuthMethodOptions);
+
+    const notificationsReadAllResource = notificationsResource.addResource('read-all');
+    notificationsReadAllResource.addMethod('PATCH', new apigateway.LambdaIntegration(notificationsApiFn), cognitoAuthMethodOptions);
+
+    const notificationsPrefsResource = notificationsResource.addResource('preferences');
+    notificationsPrefsResource.addMethod('GET', new apigateway.LambdaIntegration(notificationsApiFn), cognitoAuthMethodOptions);
+    notificationsPrefsResource.addMethod('PUT', new apigateway.LambdaIntegration(notificationsApiFn), cognitoAuthMethodOptions);
+
+    const notificationIdResource = notificationsResource.addResource('{id}');
+    notificationIdResource.addMethod('GET', new apigateway.LambdaIntegration(notificationsApiFn), cognitoAuthMethodOptions);
+
+    const notificationReadResource = notificationIdResource.addResource('read');
+    notificationReadResource.addMethod('PATCH', new apigateway.LambdaIntegration(notificationsApiFn), cognitoAuthMethodOptions);
+
+    // Grant SQS SendMessage & inject NOTIFICATION_QUEUE_URL into producer Lambdas
+    const producerFns = [
+      this.jobsFunction,
+      this.applicationsFunction,
+      this.aiReviewFunction,
+      this.privacyFunction,
+      this.adminFunction
+    ];
+    for (const fn of producerFns) {
+      notificationQueue.grantSendMessages(fn);
+      if ('addEnvironment' in fn) {
+        (fn as lambda.Function).addEnvironment('NOTIFICATION_QUEUE_URL', notificationQueue.queueUrl);
+      }
+    }
 
     // 5. AWS WAF Association (Regional WebACL protection for REST API)
     if (props.webAclArn) {

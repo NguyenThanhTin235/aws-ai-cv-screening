@@ -14,7 +14,14 @@ import {
   AdminOverviewData,
   AdminModerationJob,
   AdminModerationCompany,
-  DlqMessageItem
+  DlqMessageItem,
+  SiteConfigData,
+  CmsContactData,
+  CmsArticleItem,
+  CmsArticleCategory,
+  NotificationItem,
+  NotificationPreferences,
+  NotificationsListResponse
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -171,6 +178,14 @@ class ApiService {
   }
 
   /**
+   * Jobs: GET /api/v1/jobs/my (Recruiter: list strictly own jobs)
+   */
+  public async getMyJobs(): Promise<any[]> {
+    const res = await this.request<ApiResponse<any[]>>('/api/v1/jobs/my');
+    return res.data || [];
+  }
+
+  /**
    * Jobs: POST /api/v1/jobs (Create new Job with Rubric)
    */
   public async createJob(payload: any): Promise<any> {
@@ -188,6 +203,16 @@ class ApiService {
     const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}`, {
       method: 'PUT',
       body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  /**
+   * Jobs: DELETE /api/v1/jobs/{id} (Delete own Job)
+   */
+  public async deleteJob(jobId: string): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}`, {
+      method: 'DELETE'
     });
     return res.data;
   }
@@ -315,6 +340,13 @@ class ApiService {
   public async getCvAccessUrl(applicationId: string): Promise<{ downloadUrl: string; fileName: string; expiresInSeconds: number; grantId: string }> {
     const res = await this.request<ApiResponse<any>>(`/api/v1/applications/${applicationId}/cv-access-url`, {
       method: 'POST'
+    });
+    return res.data;
+  }
+
+  public async getCandidateCvDownloadUrl(applicationId: string): Promise<{ downloadUrl: string; fileName?: string }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/applications/${applicationId}/cv-url`, {
+      method: 'GET'
     });
     return res.data;
   }
@@ -527,11 +559,12 @@ class ApiService {
 
   public async moderateJob(
     jobId: string,
-    moderationStatus: 'APPROVED' | 'SUSPENDED'
-  ): Promise<{ jobId: string; moderationStatus: string; status: string }> {
+    moderationStatus: 'APPROVED' | 'SUSPENDED',
+    reason?: string
+  ): Promise<{ jobId: string; moderationStatus: string; moderationReason?: string; status: string }> {
     const res = await this.request<ApiResponse<any>>(`/api/v1/admin/moderation/jobs/${jobId}`, {
       method: 'PATCH',
-      body: JSON.stringify({ moderationStatus })
+      body: JSON.stringify({ moderationStatus, ...(reason ? { reason } : {}) })
     });
     return res.data;
   }
@@ -584,6 +617,166 @@ class ApiService {
     const res = await this.request<ApiResponse<any>>(`/api/v1/admin/dsr-requests/${requestId}/reject`, {
       method: 'POST',
       body: JSON.stringify({ reason })
+    });
+    return res.data;
+  }
+
+  // Public Site Config & CMS
+  public async getPublicSiteConfig(): Promise<SiteConfigData> {
+    const res = await this.request<ApiResponse<SiteConfigData>>('/api/v1/public/site-config');
+    return res.data;
+  }
+
+  public async getPublicContactPage(): Promise<CmsContactData> {
+    const res = await this.request<ApiResponse<CmsContactData>>('/api/v1/public/cms/contact');
+    return res.data;
+  }
+
+  public async getPublicArticles(category?: CmsArticleCategory): Promise<CmsArticleItem[]> {
+    const query = category ? `?category=${encodeURIComponent(category)}` : '';
+    const res = await this.request<ApiResponse<CmsArticleItem[]>>(`/api/v1/public/cms/articles${query}`);
+    return res.data || [];
+  }
+
+  public async getPublicArticleById(id: string): Promise<CmsArticleItem> {
+    const res = await this.request<ApiResponse<CmsArticleItem>>(`/api/v1/public/cms/articles/${encodeURIComponent(id)}`);
+    return res.data;
+  }
+
+  public async incrementArticleView(articleId: string): Promise<{ articleId: string; viewCount: number }> {
+    const res = await this.request<ApiResponse<{ articleId: string; viewCount: number }>>(
+      `/api/v1/public/cms/articles/${encodeURIComponent(articleId)}/view`,
+      { method: 'POST' }
+    );
+    return res.data;
+  }
+
+  // Admin System Configuration & CMS
+  public async getAdminSiteConfig(): Promise<SiteConfigData> {
+    const res = await this.request<ApiResponse<SiteConfigData>>('/api/v1/admin/system/site-config');
+    return res.data;
+  }
+
+  public async updateAdminSiteConfig(payload: Pick<SiteConfigData, 'theme' | 'maintenance'>): Promise<SiteConfigData> {
+    const res = await this.request<ApiResponse<SiteConfigData>>('/api/v1/admin/system/site-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async getAdminContactPage(): Promise<CmsContactData> {
+    const res = await this.request<ApiResponse<CmsContactData>>('/api/v1/admin/system/cms/contact');
+    return res.data;
+  }
+
+  public async updateAdminContactPage(payload: CmsContactData): Promise<CmsContactData> {
+    const res = await this.request<ApiResponse<CmsContactData>>('/api/v1/admin/system/cms/contact', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async getAdminArticles(category?: CmsArticleCategory): Promise<CmsArticleItem[]> {
+    const query = category ? `?category=${encodeURIComponent(category)}` : '';
+    const res = await this.request<ApiResponse<CmsArticleItem[]>>(`/api/v1/admin/system/cms/articles${query}`);
+    return res.data || [];
+  }
+
+  public async createAdminArticle(payload: {
+    category: CmsArticleCategory;
+    title: string;
+    slug?: string;
+    summary?: string;
+    content: string;
+    tags?: string[];
+    status: 'PUBLISHED' | 'SCHEDULED' | 'DRAFT';
+    publishAt?: string;
+    authorName?: string;
+  }): Promise<CmsArticleItem> {
+    const res = await this.request<ApiResponse<CmsArticleItem>>('/api/v1/admin/system/cms/articles', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async updateAdminArticle(
+    articleId: string,
+    payload: Partial<CmsArticleItem>
+  ): Promise<CmsArticleItem> {
+    const res = await this.request<ApiResponse<CmsArticleItem>>(
+      `/api/v1/admin/system/cms/articles/${encodeURIComponent(articleId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }
+    );
+    return res.data;
+  }
+
+  public async deleteAdminArticle(articleId: string): Promise<{ deleted: boolean; articleId: string }> {
+    const res = await this.request<ApiResponse<{ deleted: boolean; articleId: string }>>(
+      `/api/v1/admin/system/cms/articles/${encodeURIComponent(articleId)}`,
+      {
+        method: 'DELETE'
+      }
+    );
+    return res.data;
+  }
+
+  // Notifications & Preferences
+  public async getNotifications(params?: {
+    limit?: number;
+    unreadOnly?: boolean;
+    category?: string;
+    cursor?: string;
+  }): Promise<NotificationsListResponse> {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+    if (params?.category && params.category !== 'ALL') qs.set('category', params.category);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.request<ApiResponse<NotificationsListResponse>>(`/api/v1/notifications${suffix}`);
+    return res.data || { items: [], unreadCount: 0, nextCursor: null };
+  }
+
+  public async getNotificationById(notificationId: string): Promise<NotificationItem> {
+    const res = await this.request<ApiResponse<NotificationItem>>(
+      `/api/v1/notifications/${encodeURIComponent(notificationId)}`
+    );
+    return res.data;
+  }
+
+  public async markNotificationRead(notificationId: string): Promise<{ notificationId: string; isRead: boolean; readAt: string }> {
+    const res = await this.request<ApiResponse<{ notificationId: string; isRead: boolean; readAt: string }>>(
+      `/api/v1/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'PATCH' }
+    );
+    return res.data;
+  }
+
+  public async markAllNotificationsRead(): Promise<{ markedCount: number; readAt: string }> {
+    const res = await this.request<ApiResponse<{ markedCount: number; readAt: string }>>(
+      '/api/v1/notifications/read-all',
+      { method: 'PATCH' }
+    );
+    return res.data;
+  }
+
+  public async getNotificationPreferences(): Promise<NotificationPreferences> {
+    const res = await this.request<ApiResponse<NotificationPreferences>>('/api/v1/notifications/preferences');
+    return res.data;
+  }
+
+  public async updateNotificationPreferences(
+    payload: Omit<NotificationPreferences, 'updatedAt'>
+  ): Promise<NotificationPreferences> {
+    const res = await this.request<ApiResponse<NotificationPreferences>>('/api/v1/notifications/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
     });
     return res.data;
   }

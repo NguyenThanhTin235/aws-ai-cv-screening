@@ -23,6 +23,7 @@ import {
 import { ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { api } from '../services/api';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
+import { AppDialogModal } from '../components/common/AppDialogModal';
 export type { DetailedJob };
 
 interface ProvinceData {
@@ -794,6 +795,8 @@ export const JobBoard: React.FC = () => {
   const endIndex = Math.min(startIndex + JOBS_PER_PAGE, totalJobs);
   const paginatedJobs = filteredJobs.slice(startIndex, endIndex);
 
+  const [roleAlertMessage, setRoleAlertMessage] = useState<string | null>(null);
+
   const handleApply = (_job: DetailedJob) => {
     if (!isAuthenticated) {
       navigate('/login');
@@ -802,7 +805,9 @@ export const JobBoard: React.FC = () => {
     if (role === 'candidate') {
       navigate('/candidate');
     } else {
-      alert(`Tài khoản của bạn là ${role}. Vui lòng đăng nhập với tài khoản Ứng viên để nộp đơn!`);
+      setRoleAlertMessage(
+        `Tài khoản của bạn hiện có vai trò ${role}. Vui lòng đăng nhập với tài khoản Ứng viên để nộp đơn.`
+      );
     }
   };
 
@@ -1429,7 +1434,7 @@ export const JobBoard: React.FC = () => {
                               )}
                             </div>
                             <div className="jb-compact-salary">
-                              <DollarSignIcon size={16} color="#059669" />
+                              <DollarSignIcon size={16} color="var(--color-primary)" />
                               <span>{job.salaryText}</span>
                             </div>
                           </div>
@@ -1457,7 +1462,7 @@ export const JobBoard: React.FC = () => {
                             <div className="jb-compact-skills-text">
                               <span>{visibleSkills.join(' | ')}</span>
                               {remainingSkillsCount > 0 && (
-                                <span style={{ color: '#059669', fontWeight: '600', marginLeft: '4px' }}>
+                                <span style={{ color: 'var(--color-primary)', fontWeight: '600', marginLeft: '4px' }}>
                                   | +{remainingSkillsCount}
                                 </span>
                               )}
@@ -1476,8 +1481,8 @@ export const JobBoard: React.FC = () => {
                               >
                                 <HeartIcon
                                   size={16}
-                                  color="#059669"
-                                  fill={isBookmarked ? '#059669' : 'none'}
+                                  color="var(--color-primary)"
+                                  fill={isBookmarked ? 'var(--color-primary)' : 'none'}
                                 />
                               </button>
                             </div>
@@ -1504,9 +1509,9 @@ export const JobBoard: React.FC = () => {
                       justifyContent: 'center',
                       padding: '11px 32px',
                       borderRadius: '9999px',
-                      border: '1.5px solid #059669',
+                      border: '1.5px solid var(--color-primary)',
                       backgroundColor: '#ffffff',
-                      color: '#059669',
+                      color: 'var(--color-primary)',
                       fontSize: '14px',
                       fontWeight: '700',
                       cursor: 'pointer',
@@ -1514,7 +1519,7 @@ export const JobBoard: React.FC = () => {
                       boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)'
                     }}
                     onMouseEnter={(e) => {
-                      e.currentTarget.style.backgroundColor = '#ecfdf5';
+                      e.currentTarget.style.backgroundColor = 'var(--color-primary-light)';
                     }}
                     onMouseLeave={(e) => {
                       e.currentTarget.style.backgroundColor = '#ffffff';
@@ -1743,22 +1748,34 @@ export const JobBoard: React.FC = () => {
                 >
                   Đóng
                 </button>
-                <button
-                  type="button"
-                  className="jb-btn-apply"
-                  onClick={() => {
-                    const job = activeRubricJob;
-                    setActiveRubricJob(null);
-                    handleApply(job);
-                  }}
-                >
-                  Nộp đơn ứng tuyển vị trí này
-                </button>
+                {(!isAuthenticated || role === 'candidate') && (
+                  <button
+                    type="button"
+                    className="jb-btn-apply"
+                    onClick={() => {
+                      const job = activeRubricJob;
+                      setActiveRubricJob(null);
+                      handleApply(job);
+                    }}
+                  >
+                    Nộp đơn ứng tuyển vị trí này
+                  </button>
+                )}
               </div>
             </div>
           </div>
         </div>
       )}
+
+      <AppDialogModal
+        isOpen={Boolean(roleAlertMessage)}
+        mode="alert"
+        title="Không thể nộp đơn"
+        message={roleAlertMessage || ''}
+        confirmLabel="Đã hiểu"
+        onConfirm={() => setRoleAlertMessage(null)}
+        onCancel={() => setRoleAlertMessage(null)}
+      />
     </div>
   );
 };

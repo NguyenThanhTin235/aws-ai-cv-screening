@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Navbar } from '../components/common/Navbar';
@@ -15,6 +15,24 @@ import {
 import { validateEmail } from '../utils/validators';
 import { buildGoogleOAuthUrl } from '../utils/pkce';
 import '../styles/login.css';
+
+const DEMO_ACCOUNTS = [
+  {
+    roleLabel: 'Ứng viên',
+    email: 'thanhtin243@gmail.com',
+    password: '*Tin230983'
+  },
+  {
+    roleLabel: 'Nhà tuyển dụng',
+    email: 'recruiter.kms@kms-technology.com',
+    password: 'CloudJob@123'
+  },
+  {
+    roleLabel: 'Quản trị viên',
+    email: 'admin@cloudjob.vn',
+    password: 'CloudJob@123'
+  }
+];
 
 export const Login: React.FC = () => {
   const navigate = useNavigate();
@@ -75,6 +93,26 @@ export const Login: React.FC = () => {
     }
   };
 
+  const handleQuickDemoLogin = async (demoEmail: string, demoPassword: string) => {
+    setEmail(demoEmail);
+    setPassword(demoPassword);
+    setTouched({ email: true, password: true });
+    try {
+      setErrorMsg('');
+      const { role } = await login(demoEmail, demoPassword);
+      if (role === 'admin') {
+        navigate('/admin');
+      } else if (role === 'recruiter') {
+        navigate('/recruiter');
+      } else {
+        navigate('/candidate');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Đăng nhập không thành công';
+      setErrorMsg(msg);
+    }
+  };
+
   return (
     <div className="login-page-root">
       {/* 1. TOP STANDARDIZED NAVBAR */}
@@ -94,7 +132,7 @@ export const Login: React.FC = () => {
                   </div>
                   <div>
                     <div className="login-left-brand-text">
-                      Cloud<span style={{ color: '#acf1d7', fontWeight: '600' }}>Job</span>
+                      Cloud<span style={{ color: 'var(--color-primary-ink-light)', fontWeight: '600' }}>Job</span>
                     </div>
                     <div className="login-left-brand-sub">HỆ THỐNG SÀNG LỌC CV BẰNG AI</div>
                   </div>
@@ -150,7 +188,7 @@ export const Login: React.FC = () => {
           {/* Top Trust Status Row */}
           <div className="login-right-top-bar">
             <div className="login-right-badge">
-              <ShieldIcon size={13} color="#095744" />
+              <ShieldIcon size={13} color="var(--color-primary)" />
               <span>Cổng xác thực an toàn AWS Cognito</span>
             </div>
             <div className="login-right-status">
@@ -169,8 +207,8 @@ export const Login: React.FC = () => {
             {resetSuccess && (
               <div
                 style={{
-                  backgroundColor: '#e6f4ef',
-                  color: '#095744',
+                  backgroundColor: 'var(--color-primary-light)',
+                  color: 'var(--color-primary)',
                   border: '1px solid #b7e2d4',
                   padding: '11px 14px',
                   borderRadius: '6px',
@@ -182,7 +220,7 @@ export const Login: React.FC = () => {
                   lineHeight: 1.4
                 }}
               >
-                <CheckIcon size={16} color="#095744" />
+                <CheckIcon size={16} color="var(--color-primary)" />
                 <span>Mật khẩu đã được đặt lại thành công! Bạn có thể đăng nhập bằng mật khẩu mới.</span>
               </div>
             )}
@@ -242,7 +280,7 @@ export const Login: React.FC = () => {
                   </label>
                   <Link
                     to="/forgot-password"
-                    style={{ fontSize: '12px', color: '#095744', textDecoration: 'none', fontWeight: '600' }}
+                    style={{ fontSize: '12px', color: 'var(--color-primary)', textDecoration: 'none', fontWeight: '600' }}
                   >
                     Quên mật khẩu?
                   </Link>
@@ -285,7 +323,7 @@ export const Login: React.FC = () => {
                   id="remember"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  style={{ accentColor: '#095744', cursor: 'pointer' }}
+                  style={{ accentColor: 'var(--color-primary)', cursor: 'pointer' }}
                 />
                 <label htmlFor="remember" className="login-remember-label">
                   Ghi nhớ đăng nhập
@@ -338,6 +376,85 @@ export const Login: React.FC = () => {
               </svg>
               <span>Đăng nhập bằng Google</span>
             </button>
+
+            {/* Quick Demo Accounts */}
+            <div
+              style={{
+                marginTop: '18px',
+                padding: '14px',
+                borderRadius: '10px',
+                backgroundColor: '#f8fafc',
+                border: '1px solid #e2e8f0'
+              }}
+            >
+              <div
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#0f172a',
+                  marginBottom: '10px',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.03em'
+                }}
+              >
+                Tài khoản demo (Test nhanh)
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {DEMO_ACCOUNTS.map((acc) => (
+                  <button
+                    key={acc.email}
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => handleQuickDemoLogin(acc.email, acc.password)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      backgroundColor: '#ffffff',
+                      cursor: isLoading ? 'not-allowed' : 'pointer',
+                      textAlign: 'left',
+                      transition: 'border-color 0.15s ease, background-color 0.15s ease'
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--color-primary)' }}>
+                        {acc.roleLabel}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: '11.5px',
+                          color: '#475569',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        {acc.email} · {acc.password}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        color: 'var(--color-primary)',
+                        backgroundColor: 'var(--color-primary-light)',
+                        border: '1px solid var(--color-primary-border)',
+                        padding: '4px 9px',
+                        borderRadius: '6px',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      Đăng nhập
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {/* Registration Box */}
             <div className="login-register-box">

@@ -15,6 +15,7 @@ import {
   requireAuth,
   assertRole,
   assertCompanyAccess,
+  assertJobOwnership,
   AuthError
 } from '../../../shared/tenant-guard.js';
 import {
@@ -26,6 +27,7 @@ import { buildRediscoveryUserPrompt } from '../../../shared/ai/prompts.js';
 import { rediscoverTalent } from '../../../shared/ai/bedrock-client.js';
 import { sendTemplatedEmail } from '../../../shared/email/ses-service.js';
 import { buildTalentPoolInviteEmail } from '../../../shared/email/templates.js';
+import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const STATE_MACHINE_ARN = process.env.STATE_MACHINE_ARN || '';
@@ -519,37 +521,6 @@ export async function handleAiReview(
       }
       assertCompanyAccess(user, String(app.companyId || ''));
 
-      const hourSlot = new Date().toISOString().slice(0, 13); // YYYY-MM-DDTHH
-      const ttlExpireAt = Math.floor(Date.now() / 1000) + 3600;
-      let newCount = 1;
-
-      try {
-        const rlRes = await ddb.send(
-          new UpdateCommand({
-            TableName: tableName,
-            Key: { PK: `RATELIMIT#${applicationId}`, SK: `RESCORE#${hourSlot}` },
-            UpdateExpression: 'ADD rescoreCount :one SET expire_at = :ttl',
-            ConditionExpression: 'attribute_not_exists(rescoreCount) OR rescoreCount < :max',
-            ExpressionAttributeValues: {
-              ':one': 1,
-              ':max': 3,
-              ':ttl': ttlExpireAt
-            },
-            ReturnValues: 'UPDATED_NEW'
-          })
-        );
-        newCount = Number((rlRes.Attributes as Record<string, unknown>)?.rescoreCount || 1);
-      } catch (err: unknown) {
-        if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
-          return errorResponse(
-            'RATE_LIMIT_EXCEEDED',
-            'Đã vượt giới hạn tối đa 3 lần chấm điểm lại trong 1 giờ cho hồ sơ này.',
-            429
-          );
-        }
-        throw err;
-      }
-
       const now = new Date().toISOString();
       try {
         await ddb.send(
@@ -587,7 +558,7 @@ export async function handleAiReview(
         {
           applicationId,
           aiStatus: 'PENDING',
-          remainingRescoresThisHour: Math.max(0, 3 - newCount),
+          remainingRescoresThisHour: null,
           message: 'Đã kích hoạt chấm điểm lại AI'
         },
         undefined,
@@ -613,7 +584,7 @@ export async function handleAiReview(
       if (!job) {
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
-      assertCompanyAccess(user, String(job.companyId || ''));
+      assertJobOwnership(user, job);
 
       const appsRes = await ddb.send(
         new QueryCommand({
@@ -694,12 +665,12 @@ export async function handleAiReview(
       }
       assertCompanyAccess(user, String(app.companyId || ''));
 
-      // BR-POOL-01: STRONG_MATCH or POTENTIAL_MATCH only
+      // BR-POOL-01: STRONG_MATCH, GOOD_MATCH, or POTENTIAL_MATCH only
       const matchLevel = String(app.matchLevel || '');
-      if (matchLevel !== 'STRONG_MATCH' && matchLevel !== 'POTENTIAL_MATCH') {
+      if (matchLevel !== 'STRONG_MATCH' && matchLevel !== 'POTENTIAL_MATCH' && matchLevel !== 'GOOD_MATCH') {
         return errorResponse(
           'BAD_REQUEST',
-          'Chỉ có thể lưu ứng viên đạt mức STRONG_MATCH hoặc POTENTIAL_MATCH vào Kho tài năng (BR-POOL-01).',
+          'Chỉ có thể lưu ứng viên đạt mức Rất phù hợp hoặc Tiềm năng vào Kho tài năng.',
           400
         );
       }
@@ -817,7 +788,7 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
       const companyId = String(job.companyId || '');
-      assertCompanyAccess(user, companyId);
+      assertJobOwnership(user, job);
 
       const poolRes = await ddb.send(
         new QueryCommand({
@@ -939,6 +910,26 @@ export async function handleAiReview(
           })
         );
       }
+
+      await publishNotificationEvent({
+        eventType: 'TALENT_POOL_INVITED',
+        idempotencyKey: `pool_invite_${companyId}_${candidateId}_${now}`,
+        recipientUserId: candidateId,
+        recipientRole: 'candidate',
+        recipientEmail: email,
+        recipientName: String(poolItem.candidateName || 'Ứng viên'),
+        title: `Lời mời ứng tuyển từ ${companyName}`,
+        summary: `${companyName} mời bạn ứng tuyển vị trí ${jobTitle}.`,
+        body:
+          typeof body.message === 'string' && body.message.trim()
+            ? body.message
+            : `Từ Kho tài năng doanh nghiệp, ${companyName} đánh giá cao hồ sơ của bạn và trân trọng mời bạn ứng tuyển vị trí ${jobTitle}.`,
+        category: 'INTERVIEW',
+        severity: 'SUCCESS',
+        sendEmail: false,
+        actionUrl: '/candidate',
+        metadata: { candidateId, companyId, companyName, jobTitle }
+      });
 
       return successResponse({
         candidateId,

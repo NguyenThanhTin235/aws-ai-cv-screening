@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useSearchParams, Navigate } from 'react-router-dom';
 import '../styles/auth-forms.css';
 import { useAuth } from '../context/AuthContext';
@@ -364,7 +364,7 @@ export const Register: React.FC = () => {
             style={{
               width: '100%',
               height: '46px',
-              backgroundColor: '#095744',
+              backgroundColor: 'var(--color-primary)',
               color: '#ffffff',
               border: 'none',
               borderRadius: '6px',
@@ -381,14 +381,14 @@ export const Register: React.FC = () => {
 
         <div style={{ marginTop: '22px', textAlign: 'center', fontSize: '12.5px', color: '#6b7280' }}>
           Đã có tài khoản?{' '}
-          <Link to="/login" style={{ fontWeight: '700', color: '#095744', textDecoration: 'none' }}>
+          <Link to="/login" style={{ fontWeight: '700', color: 'var(--color-primary)', textDecoration: 'none' }}>
             Đăng nhập ngay
           </Link>
         </div>
 
         <div style={{ marginTop: '8px', textAlign: 'center', fontSize: '12px', color: '#9ca3af' }}>
           Bạn là doanh nghiệp?{' '}
-          <Link to="/register-recruiter" style={{ fontWeight: '600', color: '#095744', textDecoration: 'none' }}>
+          <Link to="/register-recruiter" style={{ fontWeight: '600', color: 'var(--color-primary)', textDecoration: 'none' }}>
             Đăng ký tài khoản Tuyển dụng tại đây
           </Link>
         </div>

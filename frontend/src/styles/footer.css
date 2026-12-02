@@ -1,9 +1,9 @@
 .site-footer {
-  background-color: var(--color-surface-container-lowest);
-  border-top: 1px solid var(--border, #eaeaea);
+  background-color: var(--color-primary);
+  border-top: 1px solid var(--color-primary-dark);
   margin-top: auto;
   font-size: 13px;
-  color: var(--color-on-surface-variant);
+  color: var(--color-on-primary);
 }
 
 .site-footer-inner {
@@ -17,7 +17,7 @@
   grid-template-columns: 1.35fr 1fr 1fr 1.15fr;
   gap: 40px;
   padding-bottom: 36px;
-  border-bottom: 1px solid var(--color-surface-container);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
 }
 
 @media (max-width: 1080px) {
@@ -37,7 +37,7 @@
 .site-footer-col-title {
   font-size: 14px;
   font-weight: 700;
-  color: var(--color-on-surface);
+  color: var(--color-on-primary);
   margin-bottom: 16px;
   letter-spacing: -0.01em;
 }
@@ -52,7 +52,7 @@
 }
 
 .site-footer-link {
-  color: var(--color-on-surface-variant);
+  color: rgba(255, 255, 255, 0.85);
   text-decoration: none;
   font-size: 13px;
   line-height: 1.4;
@@ -62,14 +62,14 @@
 }
 
 .site-footer-link:hover {
-  color: var(--color-primary-container);
+  color: var(--color-on-primary);
   transform: translateX(2px);
 }
 
 .site-footer-info-item {
   font-size: 12.5px;
   line-height: 1.5;
-  color: var(--color-on-surface-variant);
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .site-footer-pii-badge {
@@ -78,12 +78,12 @@
   gap: 8px;
   padding: 7px 12px;
   border-radius: var(--radius-full);
-  background-color: var(--color-surface-container);
-  color: var(--color-primary-container);
+  background-color: rgba(255, 255, 255, 0.14);
+  color: var(--color-on-primary);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.35;
-  border: 1px solid rgba(9, 87, 68, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
   margin-bottom: 12px;
 }
 
@@ -95,7 +95,7 @@
   justify-content: space-between;
   gap: 16px;
   font-size: 12px;
-  color: var(--color-on-surface-variant);
+  color: rgba(255, 255, 255, 0.8);
 }
 
 .site-footer-status-group {
@@ -111,16 +111,17 @@
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--radius-full);
-  background-color: var(--color-surface-container-low);
+  background-color: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--color-on-surface-variant);
+  color: var(--color-on-primary);
 }
 
 .site-footer-status-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background-color: var(--color-success);
+  background-color: #4ade80;
 }
 

@@ -1,6 +1,8 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { EnvironmentConfig } from '../../config/environment';
 
@@ -66,6 +68,38 @@ export class AuthAndEdgeStack extends cdk.Stack {
       description: 'Candidate and Job Seeker Group',
       precedence: 3
     });
+
+    // 2.1 PostConfirmation Lambda Trigger: assign user to Cognito group ('recruiter' or 'candidate')
+    const postConfirmationFn = new lambda.Function(this, 'PostConfirmationGroupAssignFn', {
+      functionName: `${config.projectName}-${config.stage}-post-confirmation`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      handler: 'index.handler',
+      timeout: cdk.Duration.seconds(10),
+      memorySize: 128,
+      code: lambda.Code.fromInline(`
+        const { CognitoIdentityProviderClient, AdminAddUserToGroupCommand } = require('@aws-sdk/client-cognito-identity-provider');
+        const client = new CognitoIdentityProviderClient({});
+        exports.handler = async (event) => {
+          const requestedRole = event && event.request && event.request.clientMetadata ? event.request.clientMetadata.role : '';
+          const groupName = requestedRole === 'recruiter' ? 'recruiter' : 'candidate';
+          if (event && event.userPoolId && event.userName) {
+            await client.send(new AdminAddUserToGroupCommand({
+              UserPoolId: event.userPoolId,
+              Username: event.userName,
+              GroupName: groupName
+            }));
+          }
+          return event;
+        };
+      `)
+    });
+    postConfirmationFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cognito-idp:AdminAddUserToGroup'],
+        resources: [`arn:aws:cognito-idp:${this.region}:${this.account}:userpool/*`]
+      })
+    );
+    this.userPool.addTrigger(cognito.UserPoolOperation.POST_CONFIRMATION, postConfirmationFn);
 
     // 2.5 User Pool Domain for Hosted UI & Social IdP redirects
     this.userPool.addDomain('CognitoDomain', {

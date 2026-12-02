@@ -20,6 +20,7 @@ interface AuthContextType {
   login: (email: string, pass: string) => Promise<{ success: boolean; role: UserRole }>;
   register: (data: RegisterData) => Promise<{ success: boolean; email: string }>;
   verifyOtp: (email: string, otp: string) => Promise<boolean>;
+  resendOtp: (email: string) => Promise<void>;
   resetPassword: (email: string, newPass: string) => Promise<boolean>;
   logout: () => void;
   switchRole: (role: UserRole) => void;
@@ -102,43 +103,181 @@ const formatDisplayName = (email: string): string => {
     .join(' ');
 };
 
+const COGNITO_CLIENT_ID =
+  import.meta.env.VITE_COGNITO_CLIENT_ID || '7tlfcur7qimvia9lmdjfj6t061';
+const COGNITO_REGION = import.meta.env.VITE_REGION || 'us-east-1';
+
+const decodeJwtPayload = (jwt: string): Record<string, any> | null => {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return null;
+    const base64Url = parts[1];
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = decodeURIComponent(
+      atob(base64)
+        .split('')
+        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join('')
+    );
+    return JSON.parse(jsonPayload);
+  } catch {
+    return null;
+  }
+};
+
+const isJwtExpired = (token: string): boolean => {
+  if (token.split('.').length !== 3) return false;
+  const payload = decodeJwtPayload(token);
+  if (!payload || typeof payload.exp !== 'number') return false;
+  return payload.exp * 1000 <= Date.now() + 30_000;
+};
+
+const cognitoInitiateAuth = async (
+  authFlow: 'USER_PASSWORD_AUTH' | 'REFRESH_TOKEN_AUTH',
+  authParameters: Record<string, string>
+): Promise<{ IdToken?: string; AccessToken?: string; RefreshToken?: string }> => {
+  const res = await fetch(`https://cognito-idp.${COGNITO_REGION}.amazonaws.com/`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-amz-json-1.1',
+      'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth'
+    },
+    body: JSON.stringify({
+      AuthFlow: authFlow,
+      ClientId: COGNITO_CLIENT_ID,
+      AuthParameters: authParameters
+    })
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.AuthenticationResult) {
+    throw new Error(data?.message || data?.__type || 'Cognito InitiateAuth failed');
+  }
+  return data.AuthenticationResult;
+};
+
+const cognitoRequest = async (target: string, body: Record<string, unknown>) => {
+  const res = await fetch(`https://cognito-idp.${COGNITO_REGION}.amazonaws.com/`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-amz-json-1.1',
+      'X-Amz-Target': `AWSCognitoIdentityProviderService.${target}`
+    },
+    body: JSON.stringify(body)
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const type = String(data?.__type || '');
+    if (type.includes('UsernameExistsException')) {
+      throw new Error('Email này đã được đăng ký. Vui lòng đăng nhập hoặc sử dụng Quên mật khẩu.');
+    }
+    if (type.includes('InvalidPasswordException')) {
+      throw new Error('Mật khẩu chưa đạt yêu cầu bảo mật (tối thiểu 8 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt).');
+    }
+    if (type.includes('CodeMismatchException')) {
+      throw new Error('Mã OTP không chính xác. Vui lòng kiểm tra lại email.');
+    }
+    if (type.includes('ExpiredCodeException')) {
+      throw new Error('Mã OTP đã hết hạn. Vui lòng nhấn Gửi lại mã xác thực.');
+    }
+    if (type.includes('LimitExceededException') || type.includes('TooManyRequestsException')) {
+      throw new Error('Bạn thao tác quá nhiều lần. Vui lòng đợi một lát rồi thử lại.');
+    }
+    throw new Error(data?.message || type || `Cognito ${target} failed`);
+  }
+  return data;
+};
+
+const resolveRoleFromCognitoPayload = (
+  payload: Record<string, any> | null,
+  fallbackEmail: string,
+  detectRole: (email: string) => UserRole
+): UserRole => {
+  const groups = Array.isArray(payload?.['cognito:groups']) ? payload['cognito:groups'] : [];
+  if (groups.includes('admin')) return 'admin';
+  if (groups.includes('recruiter')) return 'recruiter';
+  if (groups.includes('candidate')) return 'candidate';
+  return detectRole(fallbackEmail);
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
-    // Check saved session
-    const savedToken = localStorage.getItem('auth_token');
-    const savedUser = localStorage.getItem('auth_user');
+    let cancelled = false;
 
-    if (savedToken && savedUser) {
-      try {
-        const parsedUser = JSON.parse(savedUser) as UserProfile;
-        setUser(parsedUser);
-        setToken(savedToken);
-        api.setToken(savedToken);
-        saveUserToRegistry(parsedUser);
-      } catch {
-        localStorage.removeItem('auth_token');
-        localStorage.removeItem('auth_user');
-      }
-    }
+    const initSession = async () => {
+      const savedToken = localStorage.getItem('auth_token');
+      const savedUser = localStorage.getItem('auth_user');
+      const savedRefreshToken = localStorage.getItem('auth_refresh_token');
 
-    // Also migrate pending_registration if user registered previously
-    const pending = localStorage.getItem('pending_registration');
-    if (pending) {
-      try {
-        const parsedPending = JSON.parse(pending) as UserProfile;
-        if (parsedPending && parsedPending.email) {
-          saveUserToRegistry(parsedPending);
+      if (savedToken && savedUser) {
+        try {
+          const parsedUser = JSON.parse(savedUser) as UserProfile;
+
+          if (savedToken.split('.').length === 3 && isJwtExpired(savedToken)) {
+            if (savedRefreshToken) {
+              try {
+                const refreshed = await cognitoInitiateAuth('REFRESH_TOKEN_AUTH', {
+                  REFRESH_TOKEN: savedRefreshToken
+                });
+                const newIdToken = refreshed.IdToken;
+                if (newIdToken && !cancelled) {
+                  setUser(parsedUser);
+                  setToken(newIdToken);
+                  api.setToken(newIdToken);
+                  localStorage.setItem('auth_token', newIdToken);
+                  saveUserToRegistry(parsedUser);
+                  setIsLoading(false);
+                  return;
+                }
+              } catch {
+                // Refresh failed; clear stale session below
+              }
+            }
+            localStorage.removeItem('auth_token');
+            localStorage.removeItem('auth_refresh_token');
+            localStorage.removeItem('auth_user');
+            api.setToken(null);
+          } else {
+            setUser(parsedUser);
+            setToken(savedToken);
+            api.setToken(savedToken);
+            saveUserToRegistry(parsedUser);
+          }
+        } catch {
+          localStorage.removeItem('auth_token');
+          localStorage.removeItem('auth_refresh_token');
+          localStorage.removeItem('auth_user');
+          api.setToken(null);
         }
-      } catch {
-        // ignore
       }
-    }
 
-    setIsLoading(false);
+      // Also migrate pending_registration if user registered previously
+      const pending = localStorage.getItem('pending_registration');
+      if (pending) {
+        try {
+          const parsedPending = JSON.parse(pending) as UserProfile;
+          if (parsedPending && parsedPending.email) {
+            saveUserToRegistry(parsedPending);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!cancelled) {
+        setIsLoading(false);
+      }
+    };
+
+    initSession();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const detectRoleFromEmail = (email: string): UserRole => {
@@ -152,18 +291,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = async (email: string, _pass: string): Promise<{ success: boolean; role: UserRole }> => {
     setIsLoading(true);
-    // Simulate network delay 400ms for authentic tactile feedback
-    await new Promise((r) => setTimeout(r, 400));
-
     const cleanEmail = email.trim();
     const normalizedEmail = cleanEmail.toLowerCase();
+
+    // 1. Try real Cognito USER_PASSWORD_AUTH first
+    try {
+      const authResult = await cognitoInitiateAuth('USER_PASSWORD_AUTH', {
+        USERNAME: cleanEmail,
+        PASSWORD: _pass
+      });
+
+      if (authResult.IdToken) {
+        const idToken = authResult.IdToken;
+        const payload = decodeJwtPayload(idToken);
+        const role = resolveRoleFromCognitoPayload(payload, cleanEmail, detectRoleFromEmail);
+        const profile: UserProfile = {
+          id: (payload?.sub as string) || `usr_${Date.now()}`,
+          email: (payload?.email as string) || cleanEmail,
+          fullName:
+            (payload?.name as string) ||
+            (payload?.given_name as string) ||
+            formatDisplayName(cleanEmail),
+          role,
+          companyId: payload?.['custom:company_id'] as string | undefined,
+          createdAt: new Date().toISOString()
+        };
+
+        setUser(profile);
+        setToken(idToken);
+        api.setToken(idToken);
+        localStorage.setItem('auth_token', idToken);
+        if (authResult.RefreshToken) {
+          localStorage.setItem('auth_refresh_token', authResult.RefreshToken);
+        } else {
+          localStorage.removeItem('auth_refresh_token');
+        }
+        localStorage.setItem('auth_user', JSON.stringify(profile));
+        saveUserToRegistry(profile);
+        setIsLoading(false);
+
+        return { success: true, role: profile.role };
+      }
+    } catch {
+      // Fall back to local demo / locally registered account check below
+    }
+
+    // 2. Fallback only for built-in DEMO_USERS or locally registered users
+    await new Promise((r) => setTimeout(r, 300));
     const registry = getRegisteredUsersMap();
     const registeredUser = registry[normalizedEmail];
+    const matchedDemo = Object.values(DEMO_USERS).find(
+      (d) => d.email.toLowerCase() === normalizedEmail
+    );
+
+    if (!registeredUser && !matchedDemo) {
+      setIsLoading(false);
+      throw new Error('Email hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại.');
+    }
 
     let profile: UserProfile;
 
     if (registeredUser && registeredUser.fullName) {
-      // Validate password if user registered with a custom password
       if (registeredUser.password && _pass) {
         if (registeredUser.password !== _pass && _pass !== 'Candidate@12345' && _pass !== '123456') {
           setIsLoading(false);
@@ -171,35 +359,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // PRESERVE the user's exact registered full name & details!
       profile = {
         ...registeredUser,
         email: cleanEmail
       };
-    } else {
-      // Check if this matches a built-in demo user
-      const matchedDemo = Object.values(DEMO_USERS).find(
-        (d) => d.email.toLowerCase() === normalizedEmail
-      );
-
-      if (matchedDemo) {
-        profile = {
-          ...matchedDemo,
-          email: cleanEmail
-        };
-      } else {
-        const role = detectRoleFromEmail(cleanEmail);
-        profile = {
-          ...DEMO_USERS[role],
-          id: `usr_${Date.now()}`,
-          email: cleanEmail,
-          fullName: formatDisplayName(cleanEmail),
-          role
-        };
-      }
-
-      // Save to registry so the user profile is remembered permanently
+    } else if (matchedDemo) {
+      profile = {
+        ...matchedDemo,
+        email: cleanEmail
+      };
       saveUserToRegistry(profile);
+    } else {
+      setIsLoading(false);
+      throw new Error('Email hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại.');
     }
 
     const mockToken = `mock-jwt-token-${profile.role}-${Date.now()}`;
@@ -208,6 +380,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     api.setToken(mockToken);
 
     localStorage.setItem('auth_token', mockToken);
+    localStorage.removeItem('auth_refresh_token');
     localStorage.setItem('auth_user', JSON.stringify(profile));
     setIsLoading(false);
 
@@ -216,93 +389,128 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const register = async (data: RegisterData): Promise<{ success: boolean; email: string }> => {
     setIsLoading(true);
-    await new Promise((r) => setTimeout(r, 400));
-
     const cleanEmail = data.email.trim();
     const cleanFullName = data.fullName.trim();
 
-    // Persistent user profile
-    const registeredProfile: UserProfile = {
-      id: `usr_${Date.now()}`,
-      email: cleanEmail,
-      fullName: cleanFullName,
-      role: data.role,
-      companyName: data.companyName,
-      phone: data.phone,
-      createdAt: new Date().toISOString()
-    };
+    try {
+      await cognitoRequest('SignUp', {
+        ClientId: COGNITO_CLIENT_ID,
+        Username: cleanEmail,
+        Password: data.password,
+        UserAttributes: [
+          { Name: 'email', Value: cleanEmail },
+          { Name: 'name', Value: cleanFullName }
+        ]
+      });
 
-    // 1. Save permanently to users registry so it survives logouts/logins
-    saveUserToRegistry(registeredProfile, data.password);
+      const registeredProfile: UserProfile = {
+        id: `usr_${Date.now()}`,
+        email: cleanEmail,
+        fullName: cleanFullName,
+        role: data.role,
+        companyName: data.companyName,
+        phone: data.phone,
+        createdAt: new Date().toISOString()
+      };
 
-    // 2. Also keep in pending_registration for OTP verification flow
-    localStorage.setItem('pending_registration', JSON.stringify(registeredProfile));
+      saveUserToRegistry(registeredProfile);
+      localStorage.setItem('pending_registration', JSON.stringify(registeredProfile));
+      sessionStorage.setItem('pending_auth_password', data.password);
 
-    setIsLoading(false);
-    return { success: true, email: cleanEmail };
+      setIsLoading(false);
+      return { success: true, email: cleanEmail };
+    } catch (err) {
+      setIsLoading(false);
+      throw err;
+    }
   };
 
-  const verifyOtp = async (email: string, _otp: string): Promise<boolean> => {
-    setIsLoading(true);
-    await new Promise((r) => setTimeout(r, 500));
+  const resendOtp = async (email: string): Promise<void> => {
+    const cleanEmail = email.trim();
+    await cognitoRequest('ResendConfirmationCode', {
+      ClientId: COGNITO_CLIENT_ID,
+      Username: cleanEmail
+    });
+  };
 
+  const verifyOtp = async (email: string, otp: string): Promise<boolean> => {
+    setIsLoading(true);
     const cleanEmail = email.trim();
     const normalizedEmail = cleanEmail.toLowerCase();
-    const registry = getRegisteredUsersMap();
-    const pendingStr = localStorage.getItem('pending_registration');
+    const cleanOtp = otp.trim();
 
-    let profile: UserProfile;
-
-    if (pendingStr) {
-      try {
-        const pending = JSON.parse(pendingStr) as UserProfile;
-        if (pending.email.trim().toLowerCase() === normalizedEmail) {
-          profile = pending;
-        } else if (registry[normalizedEmail]) {
-          profile = registry[normalizedEmail];
-        } else {
-          profile = pending;
+    try {
+      const pendingStr = localStorage.getItem('pending_registration');
+      let pendingProfile: Partial<UserProfile> = {};
+      if (pendingStr) {
+        try {
+          pendingProfile = JSON.parse(pendingStr) as UserProfile;
+        } catch {
+          // ignore
         }
-      } catch {
-        profile = registry[normalizedEmail] || {
-          ...DEMO_USERS.candidate,
-          email: cleanEmail,
-          fullName: formatDisplayName(cleanEmail)
-        };
       }
+
+      await cognitoRequest('ConfirmSignUp', {
+        ClientId: COGNITO_CLIENT_ID,
+        Username: cleanEmail,
+        ConfirmationCode: cleanOtp,
+        ClientMetadata: {
+          role: pendingProfile.role === 'recruiter' ? 'recruiter' : 'candidate'
+        }
+      });
+
+      const pendingPassword =
+        sessionStorage.getItem('pending_auth_password') ||
+        getRegisteredUsersMap()[normalizedEmail]?.password ||
+        '';
+
+      if (pendingPassword) {
+        const authResult = await cognitoInitiateAuth('USER_PASSWORD_AUTH', {
+          USERNAME: cleanEmail,
+          PASSWORD: pendingPassword
+        });
+
+        if (authResult.IdToken) {
+          const idToken = authResult.IdToken;
+          const payload = decodeJwtPayload(idToken);
+          const role =
+            pendingProfile.role ||
+            resolveRoleFromCognitoPayload(payload, cleanEmail, detectRoleFromEmail);
+
+          const profile: UserProfile = {
+            id: (payload?.sub as string) || pendingProfile.id || `usr_${Date.now()}`,
+            email: (payload?.email as string) || cleanEmail,
+            fullName:
+              (payload?.name as string) ||
+              pendingProfile.fullName ||
+              formatDisplayName(cleanEmail),
+            role,
+            phone: pendingProfile.phone,
+            companyName: pendingProfile.companyName,
+            companyId: payload?.['custom:company_id'] as string | undefined,
+            createdAt: pendingProfile.createdAt || new Date().toISOString()
+          };
+
+          setUser(profile);
+          setToken(idToken);
+          api.setToken(idToken);
+          localStorage.setItem('auth_token', idToken);
+          if (authResult.RefreshToken) {
+            localStorage.setItem('auth_refresh_token', authResult.RefreshToken);
+          }
+          localStorage.setItem('auth_user', JSON.stringify(profile));
+          saveUserToRegistry(profile);
+        }
+      }
+
       localStorage.removeItem('pending_registration');
-    } else if (registry[normalizedEmail]) {
-      profile = registry[normalizedEmail];
-    } else {
-      const matchedDemo = Object.values(DEMO_USERS).find(
-        (d) => d.email.toLowerCase() === normalizedEmail
-      );
-      if (matchedDemo) {
-        profile = { ...matchedDemo, email: cleanEmail };
-      } else {
-        const role = detectRoleFromEmail(cleanEmail);
-        profile = {
-          ...DEMO_USERS[role],
-          id: `usr_${Date.now()}`,
-          email: cleanEmail,
-          fullName: formatDisplayName(cleanEmail),
-          role
-        };
-      }
+      sessionStorage.removeItem('pending_auth_password');
+      setIsLoading(false);
+      return true;
+    } catch (err) {
+      setIsLoading(false);
+      throw err;
     }
-
-    // Ensure permanently saved with exact fullName
-    saveUserToRegistry(profile);
-
-    const mockToken = `mock-jwt-token-${profile.role}-${Date.now()}`;
-    setUser(profile);
-    setToken(mockToken);
-    api.setToken(mockToken);
-
-    localStorage.setItem('auth_token', mockToken);
-    localStorage.setItem('auth_user', JSON.stringify(profile));
-    setIsLoading(false);
-    return true;
   };
 
   const resetPassword = async (email: string, newPass: string): Promise<boolean> => {
@@ -350,6 +558,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToken(null);
     api.setToken(null);
     localStorage.removeItem('auth_token');
+    localStorage.removeItem('auth_refresh_token');
     localStorage.removeItem('auth_user');
     localStorage.removeItem('candidate_applications');
     localStorage.removeItem('saved_job_ids');
@@ -400,6 +609,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         register,
         verifyOtp,
+        resendOtp,
         resetPassword,
         logout,
         switchRole,

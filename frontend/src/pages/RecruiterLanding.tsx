@@ -18,7 +18,7 @@ export const RecruiterLanding: React.FC = () => {
             {/* Left Content */}
             <div>
               <div className="rl-hero-badge">
-                <SparklesIcon size={14} color="#acf1d7" />
+                <SparklesIcon size={14} color="var(--color-primary-ink-light)" />
                 <span>NỀN TẢNG TUYỂN DỤNG &amp; SÀNG LỌC CV CLOUD/DEVOPS SỐ 1</span>
               </div>
 
@@ -62,25 +62,25 @@ export const RecruiterLanding: React.FC = () => {
                 <ul className="rl-cta-benefits">
                   <li className="rl-cta-benefit-item">
                     <span className="rl-benefit-check">
-                      <CheckIcon size={12} color="#095744" />
+                      <CheckIcon size={12} color="var(--color-primary)" />
                     </span>
                     <span>Tặng ngay <strong>3 tin đăng tiêu chuẩn</strong> kích hoạt tức thì.</span>
                   </li>
                   <li className="rl-cta-benefit-item">
                     <span className="rl-benefit-check">
-                      <CheckIcon size={12} color="#095744" />
+                      <CheckIcon size={12} color="var(--color-primary)" />
                     </span>
                     <span><strong>50 lượt sàng lọc CV tự động</strong> bằng AWS Bedrock Claude 3.5.</span>
                   </li>
                   <li className="rl-cta-benefit-item">
                     <span className="rl-benefit-check">
-                      <CheckIcon size={12} color="#095744" />
+                      <CheckIcon size={12} color="var(--color-primary)" />
                     </span>
                     <span>Ẩn danh hóa PII, tuân thủ <strong>Nghị định 13/2023/NĐ-CP</strong> &amp; GDPR.</span>
                   </li>
                   <li className="rl-cta-benefit-item">
                     <span className="rl-benefit-check">
-                      <CheckIcon size={12} color="#095744" />
+                      <CheckIcon size={12} color="var(--color-primary)" />
                     </span>
                     <span>Báo cáo xếp hạng ứng viên chi tiết theo thang điểm kỹ năng.</span>
                   </li>

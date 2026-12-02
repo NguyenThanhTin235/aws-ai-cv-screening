@@ -4,6 +4,7 @@ import {
   PutCommand,
   QueryCommand,
   UpdateCommand,
+  DeleteCommand,
   ScanCommand
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
@@ -12,8 +13,10 @@ import {
   requireAuth,
   assertRole,
   assertCompanyAccess,
+  assertJobOwnership,
   AuthError
 } from '../../../shared/tenant-guard.js';
+import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 
 export interface RubricWeights {
   skills: number;
@@ -48,6 +51,8 @@ export interface JobEntity {
   rubricWeights: RubricWeights;
   status: 'OPEN' | 'CLOSED';
   moderationStatus?: string;
+  createdBy?: string;
+  createdByEmail?: string;
   source?: unknown;
   sourceUrl?: string;
   deadline?: string;
@@ -61,6 +66,43 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
   const pathParams = event.pathParameters || {};
 
   try {
+    // 0. GET /api/v1/jobs/my (Recruiter: strictly list ONLY jobs owned by this recruiter)
+    if (method === 'GET' && path.endsWith('/jobs/my')) {
+      const user = requireAuth(event);
+      assertRole(user, ['recruiter', 'admin']);
+
+      let items: JobEntity[] = [];
+      if (user.companyId) {
+        const res = await docClient.send(
+          new QueryCommand({
+            TableName: TABLE_NAME,
+            IndexName: 'GSI1',
+            KeyConditionExpression: 'GSI1PK = :cpk AND begins_with(GSI1SK, :csk)',
+            ExpressionAttributeValues: {
+              ':cpk': `COMPANY#${user.companyId}`,
+              ':csk': 'JOB#'
+            },
+            ScanIndexForward: false
+          })
+        );
+        items = (res.Items || []) as JobEntity[];
+      }
+
+      // Strict per-recruiter isolation: never return jobs created by other recruiters
+      if (user.role === 'recruiter') {
+        items = items.filter((j) =>
+          j.createdBy ? j.createdBy === user.userId : j.companyId === user.companyId
+        );
+      }
+
+      const normalized = items.map((j) => ({
+        ...j,
+        id: j.jobId || (j.PK ? j.PK.replace('JOB#', '') : undefined)
+      }));
+
+      return successResponse(normalized, { total: normalized.length });
+    }
+
     // 1. GET /api/v1/jobs/{id}
     if (method === 'GET' && pathParams.id) {
       const rawId = pathParams.id;
@@ -162,6 +204,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       let items = (queryResult.Items || []) as JobEntity[];
+
+      // Public job board only displays approved jobs (exclude PENDING & SUSPENDED)
+      items = items.filter((j) => (j.moderationStatus || 'APPROVED') === 'APPROVED');
 
       // Filter in-memory for rich text keyword / fields
       if (keyword) {
@@ -294,7 +339,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         benefits: Array.isArray(benefits) ? benefits : [],
         rubricWeights: weights,
         status: 'OPEN',
-        moderationStatus: 'APPROVED',
+        moderationStatus: user.role === 'admin' ? 'APPROVED' : 'PENDING',
+        createdBy: user.userId,
+        createdByEmail: user.email,
         deadline: deadline || '2026-12-31T23:59:59.000Z',
         createdAt: now,
         updatedAt: now
@@ -306,6 +353,22 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
           Item: newJob
         })
       );
+
+      if (newJob.moderationStatus === 'PENDING') {
+        await publishNotificationEvent({
+          eventType: 'JOB_PENDING_APPROVAL',
+          idempotencyKey: `job_pending_create_${jobId}`,
+          recipientRole: 'admin',
+          title: `Tin tuyển dụng mới chờ duyệt: ${title}`,
+          summary: `${String(newJob.companyName || 'Doanh nghiệp')} vừa đăng tin cần kiểm duyệt.`,
+          body: `Nhà tuyển dụng ${user.email} (${String(newJob.companyName || '')}) vừa tạo tin tuyển dụng "${title}" (${jobId}). Tin đang ở trạng thái Chờ duyệt.`,
+          category: 'JOB_MODERATION',
+          severity: 'INFO',
+          sendEmail: false,
+          actionUrl: '/admin/moderation',
+          metadata: { jobId, title, companyName: newJob.companyName, moderationStatus: 'PENDING' }
+        });
+      }
 
       return successResponse(newJob, undefined, 201);
     }
@@ -329,10 +392,19 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
 
-      assertCompanyAccess(user, existing.Item.companyId);
+      assertJobOwnership(user, existing.Item);
 
       const body = event.body ? JSON.parse(event.body) : {};
       const newStatus = body.status === 'CLOSED' ? 'CLOSED' : 'OPEN';
+
+      if (existing.Item.moderationStatus === 'SUSPENDED' && user.role !== 'admin' && newStatus === 'OPEN') {
+        return errorResponse(
+          'FORBIDDEN',
+          'Tin tuyển dụng đang bị quản trị viên tạm khóa, không thể tự mở lại.',
+          403
+        );
+      }
+
       const now = new Date().toISOString();
 
       await docClient.send(
@@ -354,6 +426,152 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         jobId,
         status: newStatus,
         updatedAt: now
+      });
+    }
+
+    // 6. PUT /api/v1/jobs/{id} (Update Job & Rubric by Owner Recruiter)
+    if (method === 'PUT' && pathParams.id) {
+      const user = requireAuth(event);
+      assertRole(user, ['recruiter', 'admin']);
+
+      const rawId = pathParams.id;
+      const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
+
+      const existing = await docClient.send(
+        new GetCommand({
+          TableName: TABLE_NAME,
+          Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
+        })
+      );
+
+      if (!existing.Item) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
+      }
+
+      assertJobOwnership(user, existing.Item);
+
+      if (!event.body) {
+        return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu cập nhật tin tuyển dụng', 400);
+      }
+
+      const body = JSON.parse(event.body);
+      const weights: RubricWeights = body.rubricWeights || existing.Item.rubricWeights || {
+        skills: 40,
+        experience: 30,
+        education: 15,
+        culture: 15
+      };
+
+      const sumWeights =
+        (weights.skills || 0) +
+        (weights.experience || 0) +
+        (weights.education || 0) +
+        (weights.culture || 0);
+
+      if (sumWeights !== 100) {
+        return errorResponse(
+          'BAD_REQUEST',
+          `Tổng trọng số Rubric phải đúng 100 điểm (Hiện tại: ${sumWeights}đ)`,
+          400
+        );
+      }
+
+      const now = new Date().toISOString();
+      const requiresReview = user.role !== 'admin';
+      const wasSuspended = existing.Item.moderationStatus === 'SUSPENDED';
+
+      const updatedItem: Record<string, unknown> = {
+        ...existing.Item,
+        title: body.title ?? existing.Item.title,
+        companyName: body.companyName ?? existing.Item.companyName,
+        level: body.level ?? existing.Item.level,
+        workplaceType: body.workplaceType ?? existing.Item.workplaceType,
+        employmentType: body.employmentType ?? existing.Item.employmentType,
+        location: body.location ?? existing.Item.location,
+        provinceId: body.provinceId ?? existing.Item.provinceId,
+        salary: body.salary ?? existing.Item.salary,
+        experience: body.experience ?? existing.Item.experience,
+        skills: Array.isArray(body.skills) ? body.skills : existing.Item.skills,
+        description: body.description ?? existing.Item.description,
+        requirements: Array.isArray(body.requirements) ? body.requirements : existing.Item.requirements,
+        benefits: Array.isArray(body.benefits) ? body.benefits : existing.Item.benefits,
+        rubricWeights: weights,
+        ...(requiresReview
+          ? {
+              moderationStatus: 'PENDING',
+              moderationReason: '',
+              ...(wasSuspended
+                ? {
+                    status: 'OPEN',
+                    GSI1SK: `JOB#OPEN#${existing.Item.createdAt}`,
+                    GSI2PK: 'JOBS#STATUS#OPEN'
+                  }
+                : {})
+            }
+          : {}),
+        updatedAt: now
+      };
+
+      await docClient.send(
+        new PutCommand({
+          TableName: TABLE_NAME,
+          Item: updatedItem
+        })
+      );
+
+      if (requiresReview) {
+        await publishNotificationEvent({
+          eventType: 'JOB_PENDING_APPROVAL',
+          idempotencyKey: `job_pending_edit_${jobId}_${now}`,
+          recipientRole: 'admin',
+          title: `Tin tuyển dụng chỉnh sửa chờ duyệt lại: ${String(updatedItem.title || '')}`,
+          summary: `${String(updatedItem.companyName || 'Doanh nghiệp')} vừa cập nhật nội dung tin.`,
+          body: `Nhà tuyển dụng ${user.email} vừa chỉnh sửa tin tuyển dụng "${String(updatedItem.title || '')}" (${jobId}). Tin đã chuyển sang trạng thái Chờ duyệt lại.`,
+          category: 'JOB_MODERATION',
+          severity: 'INFO',
+          sendEmail: false,
+          actionUrl: '/admin/moderation',
+          metadata: { jobId, title: updatedItem.title, companyName: updatedItem.companyName }
+        });
+      }
+
+      return successResponse({
+        ...updatedItem,
+        id: updatedItem.jobId || jobId
+      });
+    }
+
+    // 7. DELETE /api/v1/jobs/{id} (Delete Job by Owner Recruiter)
+    if (method === 'DELETE' && pathParams.id) {
+      const user = requireAuth(event);
+      assertRole(user, ['recruiter', 'admin']);
+
+      const rawId = pathParams.id;
+      const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
+
+      const existing = await docClient.send(
+        new GetCommand({
+          TableName: TABLE_NAME,
+          Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
+        })
+      );
+
+      if (!existing.Item) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
+      }
+
+      assertJobOwnership(user, existing.Item);
+
+      await docClient.send(
+        new DeleteCommand({
+          TableName: TABLE_NAME,
+          Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
+        })
+      );
+
+      return successResponse({
+        jobId,
+        deleted: true
       });
     }
 

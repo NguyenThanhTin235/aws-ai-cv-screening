@@ -1,9 +1,12 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ShieldIcon, BrainIcon } from './Icons';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import '../../styles/footer.css';
 
 export const Footer: React.FC = () => {
+  const { contact } = useSiteConfig();
+
   return (
     <footer className="site-footer">
       <div className="site-footer-inner">
@@ -16,8 +19,9 @@ export const Footer: React.FC = () => {
                   width: '32px',
                   height: '32px',
                   borderRadius: '8px',
-                  backgroundColor: 'var(--color-primary-container)',
-                  color: '#ffffff',
+                  backgroundColor: 'rgba(255, 255, 255, 0.16)',
+                  border: '1px solid rgba(255, 255, 255, 0.25)',
+                  color: 'var(--color-on-primary)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -26,21 +30,21 @@ export const Footer: React.FC = () => {
               >
                 <BrainIcon size={18} color="#ffffff" />
               </div>
-              <span style={{ fontSize: '18px', fontWeight: '700', color: 'var(--color-primary)', letterSpacing: '-0.02em' }}>
-                Cloud<span style={{ color: 'var(--color-primary-container)', fontWeight: '600' }}>Job</span>
+              <span style={{ fontSize: '18px', fontWeight: '700', color: 'var(--color-on-primary)', letterSpacing: '-0.02em' }}>
+                Cloud<span style={{ color: 'rgba(255, 255, 255, 0.9)', fontWeight: '600' }}>Job</span>
               </span>
             </div>
 
-            <p style={{ fontSize: '13px', lineHeight: '1.6', color: 'var(--color-on-surface-variant)', marginBottom: '16px' }}>
+            <p style={{ fontSize: '13px', lineHeight: '1.6', color: 'rgba(255, 255, 255, 0.85)', marginBottom: '16px' }}>
               Nền tảng tuyển dụng và sàng lọc hồ sơ nhân tài Cloud &amp; DevOps thông minh. Vận hành trên AWS Bedrock và Textract OCR, mang đến giải pháp đánh giá minh bạch, chuẩn xác và bảo mật.
             </p>
 
             <div className="site-footer-pii-badge">
-              <ShieldIcon size={14} color="var(--color-primary-container)" />
+              <ShieldIcon size={14} color="var(--color-on-primary)" />
               <span>Bảo vệ PII theo Nghị định 13/2023/NĐ-CP &amp; GDPR</span>
             </div>
 
-            <p style={{ fontSize: '11.5px', color: 'var(--color-outline)', margin: 0, lineHeight: 1.4 }}>
+            <p style={{ fontSize: '11.5px', color: 'rgba(255, 255, 255, 0.72)', margin: 0, lineHeight: 1.4 }}>
               Hạ tầng 100% AWS Serverless &amp; Data Center Singapore (ap-southeast-1).
             </p>
           </div>
@@ -60,19 +64,19 @@ export const Footer: React.FC = () => {
                 </Link>
               </li>
               <li>
-                <a href="#cam-nang-cv" className="site-footer-link">
+                <Link to="/cam-nang" className="site-footer-link">
                   Hướng dẫn chuẩn ATS Bedrock
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="#khao-sat-luong" className="site-footer-link">
+                <Link to="/blog" className="site-footer-link">
                   Báo cáo mức lương Cloud 2026
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="#cam-nang-aws" className="site-footer-link">
+                <Link to="/cam-nang" className="site-footer-link">
                   Cẩm nang phỏng vấn AWS Certified
-                </a>
+                </Link>
               </li>
               <li>
                 <Link to="/candidate" className="site-footer-link">
@@ -107,14 +111,14 @@ export const Footer: React.FC = () => {
                 </a>
               </li>
               <li>
-                <a href="#bao-cao-it" className="site-footer-link">
+                <Link to="/blog" className="site-footer-link">
                   Báo cáo xu hướng thị trường IT
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="#lien-he-dn" className="site-footer-link">
+                <Link to="/lien-he" className="site-footer-link">
                   Liên hệ tư vấn giải pháp tuyển dụng
-                </a>
+                </Link>
               </li>
             </ul>
           </div>
@@ -124,15 +128,16 @@ export const Footer: React.FC = () => {
             <h4 className="site-footer-col-title">Tuân Thủ &amp; Liên Hệ</h4>
             <ul className="site-footer-nav-list">
               <li className="site-footer-info-item">
-                <strong style={{ color: 'var(--color-on-surface)' }}>Hotline:</strong> 1900 6868 (8:30 - 18:00)
+                <strong style={{ color: 'var(--color-on-primary)' }}>Hotline:</strong> {contact.hotline}
+                {contact.workingHours ? ` (${contact.workingHours})` : ''}
               </li>
               <li className="site-footer-info-item">
-                <strong style={{ color: 'var(--color-on-surface)' }}>Email:</strong> support@cloudjob.vn
+                <strong style={{ color: 'var(--color-on-primary)' }}>Email:</strong> {contact.email}
               </li>
               <li className="site-footer-info-item" style={{ marginBottom: '4px' }}>
-                <strong style={{ color: 'var(--color-on-surface)' }}>Văn phòng:</strong> Tòa nhà Cloud Center, Hà Nội &amp; TP. HCM
+                <strong style={{ color: 'var(--color-on-primary)' }}>Văn phòng:</strong> {contact.address}
               </li>
-              <li style={{ paddingTop: '6px', borderTop: '1px solid var(--border, #eaeaea)' }}>
+              <li style={{ paddingTop: '6px', borderTop: '1px solid rgba(255, 255, 255, 0.18)' }}>
                 <Link to="/chinh-sach-bao-mat" className="site-footer-link">
                   Chính sách bảo vệ dữ liệu cá nhân
                 </Link>
@@ -152,7 +157,7 @@ export const Footer: React.FC = () => {
         </div>
 
         {/* Legal entity & compliance metadata */}
-        <div style={{ marginTop: '24px', paddingTop: '16px', borderTop: '1px solid var(--border, #eaeaea)', fontSize: '12px', color: 'var(--muted, #636361)', lineHeight: 1.6 }}>
+        <div style={{ marginTop: '24px', paddingTop: '16px', borderTop: '1px solid rgba(255, 255, 255, 0.18)', fontSize: '12px', color: 'rgba(255, 255, 255, 0.82)', lineHeight: 1.6 }}>
           <div><strong>Công ty Cổ phần Nền tảng Nhân tài Số CloudJob</strong> • Giấy chứng nhận ĐKDN số: 0110998877 cấp bởi Sở KH&amp;ĐT Hà Nội</div>
           <div>Trụ sở: Tòa nhà Cloud Center, Hà Nội &amp; TP. Hồ Chí Minh • Tuân thủ Luật BVDLCN 91/2025/QH15 &amp; Luật TMĐT 122/2025/QH15</div>
         </div>

@@ -2,11 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useRealtime } from '../context/RealtimeContext';
+import { useNotifications } from '../context/NotificationContext';
+import { NotificationCenterPanel } from '../components/common/NotificationCenterPanel';
 import { ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { api } from '../services/api';
 import type { AIEvaluation, AiStatus } from '../types';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
+import { AppDialogModal } from '../components/common/AppDialogModal';
 import { PrivacyDsrTab } from './candidate/PrivacyDsrTab';
+import { formatMatchLevel } from '../utils/viLabels';
 import '../styles/candidate-dashboard.css';
 
 type ActiveTab =
@@ -15,6 +19,7 @@ type ActiveTab =
   | 'matching-jobs'
   | 'job-preferences'
   | 'my-cv'
+  | 'notifications'
   | 'privacy-dsr';
 
 const VALID_TABS: ActiveTab[] = [
@@ -23,6 +28,7 @@ const VALID_TABS: ActiveTab[] = [
   'matching-jobs',
   'job-preferences',
   'my-cv',
+  'notifications',
   'privacy-dsr'
 ];
 
@@ -60,7 +66,8 @@ const APPLICATION_STATUS_CONFIG: Record<string, StatusConfig> = {
   },
   'Duyệt hồ sơ': {
     label: 'Duyệt hồ sơ',
-    message: 'Hồ sơ đã vượt qua vòng sơ loại. Nhà tuyển dụng sẽ sớm liên hệ phỏng vấn',
+    message:
+      'Hồ sơ đã vượt qua vòng sơ loại. Nhà tuyển dụng mời bạn tham gia phỏng vấn. Vui lòng chú ý kiểm tra email trong vòng 2–3 ngày tới để nắm thông tin chi tiết về buổi phỏng vấn.',
     color: '#059669', // Emerald green
     badgeBg: '#d1fae5'
   },
@@ -73,8 +80,8 @@ const APPLICATION_STATUS_CONFIG: Record<string, StatusConfig> = {
   'Phù hợp': {
     label: 'Phù hợp',
     message: 'Hồ sơ được đánh giá rất phù hợp với tiêu chuẩn tuyển dụng của vị trí này',
-    color: '#095744', // Brand forest green
-    badgeBg: '#d1fae5'
+    color: 'var(--color-primary)', // Brand primary
+    badgeBg: 'var(--color-primary-light)'
   },
   'Chưa phù hợp': {
     label: 'Chưa phù hợp',
@@ -95,7 +102,7 @@ const normalizeStatus = (raw?: string): string => {
   const s = raw.trim().toUpperCase();
   if (s === 'WITHDRAWN' || s === 'ĐÃ RÚT ĐƠN') return 'Đã rút đơn';
   if (s === 'VIEWED' || s.includes('ĐÃ XEM') || s === 'ĐANG XỬ LÝ' || s === 'ĐANG XỬ LÝ AI') return 'Đã xem';
-  if (s === 'SHORTLISTED' || s === 'APPROVED' || s === 'ACCEPTED' || s === 'DUYỆT HỒ SƠ') return 'Duyệt hồ sơ';
+  if (s === 'SHORTLISTED' || s === 'INVITED' || s === 'APPROVED' || s === 'ACCEPTED' || s === 'DUYỆT HỒ SƠ') return 'Duyệt hồ sơ';
   if (s === 'CONSIDERING' || s === 'IN_REVIEW' || s === 'REVIEWING' || s === 'CÂN NHẮC') return 'Cân nhắc';
   if (s === 'MATCHED' || s === 'QUALIFIED' || s === 'SCREENED' || s === 'PHÙ HỢP' || s === 'ĐÃ THẨM ĐỊNH AI') return 'Phù hợp';
   if (s === 'REJECTED' || s === 'FAILED' || s.includes('CHƯA PHÙ HỢP') || s.includes('KHÔNG PHÙ HỢP')) return 'Chưa phù hợp';
@@ -141,6 +148,7 @@ interface JobPreferences {
 
 export const CandidateDashboard: React.FC = () => {
   const { user } = useAuth();
+  const { unreadCount } = useNotifications();
 
   // URL Search Params & Tab State
   const [searchParams, setSearchParams] = useSearchParams();
@@ -518,8 +526,25 @@ export const CandidateDashboard: React.FC = () => {
     triggerAlert('Đã cập nhật CV mặc định để nộp hồ sơ');
   };
 
-  const handleDeleteResume = async (id: string) => {
-    if (!window.confirm('Bạn có chắc chắn muốn xóa tệp CV này khỏi hệ thống?')) return;
+  const [pendingDialog, setPendingDialog] = useState<{
+    type: 'delete-resume' | 'withdraw-application';
+    id: string;
+    title: string;
+    message: string;
+    confirmLabel: string;
+  } | null>(null);
+
+  const handleDeleteResume = (id: string) => {
+    setPendingDialog({
+      type: 'delete-resume',
+      id,
+      title: 'Xác nhận xóa tệp CV',
+      message: 'Bạn có chắc chắn muốn xóa tệp CV này khỏi hệ thống?',
+      confirmLabel: 'Xác nhận xóa'
+    });
+  };
+
+  const executeDeleteResume = async (id: string) => {
     try {
       await api.deleteCvFromVault(id);
     } catch {
@@ -535,11 +560,18 @@ export const CandidateDashboard: React.FC = () => {
   };
 
   // Withdraw Application Handler
-  const handleWithdraw = async (appId: string) => {
-    if (!window.confirm('Bạn có chắc chắn muốn rút đơn ứng tuyển này? Sau khi rút đơn, bạn có thể nộp lại hồ sơ mới nếu có nhu cầu.')) {
-      return;
-    }
+  const handleWithdraw = (appId: string) => {
+    setPendingDialog({
+      type: 'withdraw-application',
+      id: appId,
+      title: 'Xác nhận rút đơn ứng tuyển',
+      message:
+        'Bạn có chắc chắn muốn rút đơn ứng tuyển này? Sau khi rút đơn, bạn có thể nộp lại hồ sơ mới nếu có nhu cầu.',
+      confirmLabel: 'Xác nhận rút đơn'
+    });
+  };
 
+  const executeWithdraw = async (appId: string) => {
     setWithdrawingId(appId);
     try {
       await api.withdrawApplication(appId);
@@ -565,6 +597,31 @@ export const CandidateDashboard: React.FC = () => {
     localStorage.setItem('candidate_applications', JSON.stringify(updated));
     setWithdrawingId(null);
     triggerAlert('Đã rút đơn ứng tuyển thành công');
+  };
+
+  const handleConfirmDialog = async () => {
+    if (!pendingDialog) return;
+    const target = pendingDialog;
+    setPendingDialog(null);
+    if (target.type === 'delete-resume') {
+      await executeDeleteResume(target.id);
+    } else {
+      await executeWithdraw(target.id);
+    }
+  };
+
+  const handleDownloadApplicationCv = async (app: CandidateApp) => {
+    try {
+      const { downloadUrl, fileName } = await api.getCandidateCvDownloadUrl(app.id);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.setAttribute('download', fileName || app.cvName || 'CV_Ung_Tuyen.pdf');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err: any) {
+      triggerAlert(err?.message || 'Không thể tải xuống tệp CV PDF.');
+    }
   };
 
   const triggerAlert = (msg: string) => {
@@ -695,6 +752,16 @@ export const CandidateDashboard: React.FC = () => {
                     >
                       <span>CV của tôi</span>
                       <span className="cd-nav-count-badge">{resumes.length}</span>
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      className={`cd-nav-item ${activeTab === 'notifications' ? 'active' : ''}`}
+                      onClick={() => setActiveTab('notifications')}
+                    >
+                      <span>Thông báo và cài đặt</span>
+                      {unreadCount > 0 && <span className="cd-nav-count-badge">{unreadCount}</span>}
                     </button>
                   </li>
                   <li>
@@ -851,11 +918,7 @@ export const CandidateDashboard: React.FC = () => {
                               <button
                                 type="button"
                                 className="cd-applied-cv-link"
-                                onClick={() =>
-                                  triggerAlert(
-                                    `Xem tệp: ${app.cvName || 'CV_Ung_Tuyen.pdf'}`
-                                  )
-                                }
+                                onClick={() => handleDownloadApplicationCv(app)}
                               >
                                 CV ứng tuyển
                               </button>
@@ -949,16 +1012,34 @@ export const CandidateDashboard: React.FC = () => {
                 <div
                   style={{
                     background: '#ffffff',
-                    borderRadius: '12px',
-                    maxWidth: '640px',
+                    borderRadius: '16px',
+                    maxWidth: '680px',
                     width: '100%',
-                    maxHeight: '85vh',
+                    maxHeight: '88vh',
                     overflowY: 'auto',
-                    padding: '24px'
+                    padding: '24px',
+                    boxShadow: '0 20px 45px rgba(15, 23, 42, 0.22)'
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                    <h3 style={{ margin: 0 }}>Báo cáo AI & Gợi ý kỹ năng: {aiReportModal.jobTitle}</h3>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                      gap: '12px',
+                      paddingBottom: '14px',
+                      marginBottom: '16px',
+                      borderBottom: '1px solid #e2e8f0'
+                    }}
+                  >
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>
+                        Báo cáo AI &amp; Gợi ý kỹ năng
+                      </h3>
+                      <div style={{ fontSize: '0.86rem', color: '#475569', marginTop: '4px', fontWeight: 600 }}>
+                        {aiReportModal.jobTitle}
+                      </div>
+                    </div>
                     <button
                       type="button"
                       className="cd-btn-secondary"
@@ -967,28 +1048,141 @@ export const CandidateDashboard: React.FC = () => {
                       Đóng
                     </button>
                   </div>
-                  {aiReportModal.loading && <p>Đang tải báo cáo đánh giá AI...</p>}
-                  {!aiReportModal.loading && aiReportModal.error && (
-                    <p style={{ color: 'var(--negative)' }}>{aiReportModal.error}</p>
+
+                  {aiReportModal.loading && (
+                    <div style={{ padding: '24px', textAlign: 'center', color: '#64748b', fontSize: '0.9rem' }}>
+                      Đang tải báo cáo đánh giá AI...
+                    </div>
                   )}
+
+                  {!aiReportModal.loading && aiReportModal.error && (
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        borderRadius: '10px',
+                        background: '#fef2f2',
+                        border: '1px solid #fecaca',
+                        color: '#b91c1c',
+                        fontSize: '0.9rem'
+                      }}
+                    >
+                      {aiReportModal.error}
+                    </div>
+                  )}
+
                   {!aiReportModal.loading && !aiReportModal.error && aiReportModal.evaluation && (
-                    <div>
-                      <p>
-                        <strong>Tổng điểm: {aiReportModal.aiScore}/100</strong> ({aiReportModal.evaluation.matchLevel})
-                      </p>
-                      <p>{aiReportModal.evaluation.executiveSummary}</p>
-                      <h4>Điểm mạnh</h4>
-                      <ul>
-                        {aiReportModal.evaluation.keyStrengths.map((s, i) => (
-                          <li key={i}>{s}</li>
-                        ))}
-                      </ul>
-                      <h4>Gợi ý cải thiện kỹ năng (Skill Gap)</h4>
-                      <ul>
-                        {aiReportModal.evaluation.areasForImprovement.map((s, i) => (
-                          <li key={i}>{s}</li>
-                        ))}
-                      </ul>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      <div
+                        style={{
+                          background: '#06281f',
+                          color: '#ffffff',
+                          borderRadius: '12px',
+                          padding: '16px 18px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '10px' }}>
+                          <div>
+                            <div style={{ fontSize: '0.76rem', color: '#9ec4b7', fontWeight: 600 }}>
+                              Tổng điểm đánh giá
+                            </div>
+                            <div style={{ fontSize: '1.6rem', fontWeight: 800, lineHeight: 1.15 }}>
+                              {aiReportModal.aiScore}/100
+                            </div>
+                          </div>
+                          <span
+                            style={{
+                              padding: '5px 12px',
+                              borderRadius: '999px',
+                              fontSize: '0.8rem',
+                              fontWeight: 700,
+                              background:
+                                aiReportModal.aiScore >= 80
+                                  ? '#10b981'
+                                  : aiReportModal.aiScore >= 60
+                                  ? '#f59e0b'
+                                  : '#ef4444',
+                              color: '#ffffff'
+                            }}
+                          >
+                            {formatMatchLevel(aiReportModal.evaluation.matchLevel)}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '8px',
+                            borderRadius: '999px',
+                            background: 'rgba(255, 255, 255, 0.16)',
+                            overflow: 'hidden'
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${Math.min(100, Math.max(0, aiReportModal.aiScore))}%`,
+                              height: '100%',
+                              borderRadius: '999px',
+                              background:
+                                aiReportModal.aiScore >= 80
+                                  ? '#34d399'
+                                  : aiReportModal.aiScore >= 60
+                                  ? '#fbbf24'
+                                  : '#f87171'
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {aiReportModal.evaluation.executiveSummary && (
+                        <div
+                          style={{
+                            padding: '14px 16px',
+                            borderRadius: '10px',
+                            background: '#f8fafc',
+                            border: '1px solid #e2e8f0',
+                            fontSize: '0.9rem',
+                            color: '#334155',
+                            lineHeight: 1.55
+                          }}
+                        >
+                          {aiReportModal.evaluation.executiveSummary}
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          padding: '14px 16px',
+                          borderRadius: '10px',
+                          background: '#f0fdf4',
+                          border: '1px solid #bbf7d0'
+                        }}
+                      >
+                        <h4 style={{ margin: '0 0 8px', fontSize: '0.92rem', fontWeight: 700, color: '#065f46' }}>
+                          Điểm mạnh nổi bật
+                        </h4>
+                        <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.88rem', color: '#1e293b', lineHeight: 1.55 }}>
+                          {aiReportModal.evaluation.keyStrengths.map((s, i) => (
+                            <li key={i} style={{ marginBottom: '4px' }}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <div
+                        style={{
+                          padding: '14px 16px',
+                          borderRadius: '10px',
+                          background: '#fffbeb',
+                          border: '1px solid #fde68a'
+                        }}
+                      >
+                        <h4 style={{ margin: '0 0 8px', fontSize: '0.92rem', fontWeight: 700, color: '#92400e' }}>
+                          Gợi ý cải thiện kỹ năng
+                        </h4>
+                        <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.88rem', color: '#1e293b', lineHeight: 1.55 }}>
+                          {aiReportModal.evaluation.areasForImprovement.map((s, i) => (
+                            <li key={i} style={{ marginBottom: '4px' }}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1513,7 +1707,7 @@ export const CandidateDashboard: React.FC = () => {
                         <span>•</span>
                         <span>Ngày tải lên: {cv.uploadedAt}</span>
                         <span>•</span>
-                        <span style={{ color: '#095744', fontWeight: 600 }}>Đã kiểm tra an toàn</span>
+                        <span style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Đã kiểm tra an toàn</span>
                       </div>
                     </div>
 
@@ -1548,10 +1742,28 @@ export const CandidateDashboard: React.FC = () => {
             </section>
           )}
 
-          {/* TAB 6: QUYỀN RIÊNG TƯ & DSR */}
+          {/* TAB 6: THÔNG BÁO & CÀI ĐẶT */}
+          {activeTab === 'notifications' && (
+            <NotificationCenterPanel title="Thông báo ứng viên" />
+          )}
+
+          {/* TAB 7: QUYỀN RIÊNG TƯ & DSR */}
           {activeTab === 'privacy-dsr' && <PrivacyDsrTab />}
         </main>
       </div>
+
+      <AppDialogModal
+        isOpen={Boolean(pendingDialog)}
+        mode="confirm"
+        title={pendingDialog?.title || ''}
+        message={pendingDialog?.message || ''}
+        confirmLabel={pendingDialog?.confirmLabel || 'Xác nhận'}
+        cancelLabel="Hủy"
+        danger
+        loading={withdrawingId !== null}
+        onConfirm={handleConfirmDialog}
+        onCancel={() => setPendingDialog(null)}
+      />
     </div>
   );
 };

@@ -2,6 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import type { AdminOverviewData, HealthStatus } from '../../types';
+import {
+  formatAlarmName,
+  formatAlarmState,
+  formatExecutionStatus
+} from '../../utils/viLabels';
 
 type TimeRange = 'today' | '7d' | '30d';
 
@@ -51,7 +56,7 @@ export const AdminOverview: React.FC = () => {
         <div>
           <h1 className="ad-title">Tổng quan hệ thống</h1>
           <p className="ad-subtitle">
-            Quản trị viên: {user?.email} · Giám sát hạ tầng AWS Pure Serverless (us-east-1)
+            Quản trị viên: {user?.email} · Giám sát vận hành hạ tầng đám mây (us-east-1)
           </p>
         </div>
 
@@ -85,8 +90,8 @@ export const AdminOverview: React.FC = () => {
         </div>
       </div>
 
-      {loading && <div className="ad-card">Đang tải chỉ số vận hành từ DynamoDB, SQS, Step Functions và CloudWatch...</div>}
-      {!loading && error && <div className="ad-card" style={{ color: '#dc2626' }}>{error}</div>}
+      {loading && <div className="ad-card">Đang tải chỉ số vận hành hệ thống...</div>}
+      {!loading && error && <div className="ad-card" style={{ color: '#b42318' }}>{error}</div>}
 
       {!loading && !error && overview && (
         <>
@@ -98,34 +103,34 @@ export const AdminOverview: React.FC = () => {
               </div>
               <div className="ad-hero-divider" />
               <div className="ad-hero-sub">
-                Strong Match: {overview.counts.strongMatches} · Manual Review: {overview.counts.needsManualReview}
+                Rất phù hợp: {overview.counts.strongMatches} · Cần chấm thủ công: {overview.counts.needsManualReview}
               </div>
             </div>
 
             <div className="ad-card">
-              <div className="ad-stat-label">Tin tuyển dụng (Mở / Tổng)</div>
+              <div className="ad-stat-label">Tin tuyển dụng (Đang mở / Tổng)</div>
               <div className="ad-stat-value">
                 {overview.counts.openJobs} / {overview.counts.totalJobs}
               </div>
-              <div className="ad-stat-sub">Tạm khóa: {overview.counts.suspendedJobs}</div>
+              <div className="ad-stat-sub">Đang tạm khóa: {overview.counts.suspendedJobs}</div>
             </div>
 
             <div className="ad-card">
-              <div className="ad-stat-label">Hàng đợi SQS / DLQ</div>
+              <div className="ad-stat-label">Hàng đợi xử lý và lỗi</div>
               <div
                 className="ad-stat-value"
-                style={{ color: overview.queues.dlqVisible > 0 ? '#dc2626' : '#0f172a' }}
+                style={{ color: overview.queues.dlqVisible > 0 ? '#b42318' : 'var(--color-primary)' }}
               >
-                {overview.queues.dlqVisible} DLQ
+                {overview.queues.dlqVisible} thông điệp lỗi
               </div>
               <div className="ad-stat-sub">Đang chờ xử lý: {overview.queues.cvQueueVisible}</div>
             </div>
 
             <div className="ad-card">
-              <div className="ad-stat-label">Yêu cầu DSR chờ duyệt</div>
+              <div className="ad-stat-label">Yêu cầu xóa dữ liệu chờ duyệt</div>
               <div
                 className="ad-stat-value"
-                style={{ color: overview.counts.pendingDsrRequests > 0 ? '#d97706' : '#0f172a' }}
+                style={{ color: overview.counts.pendingDsrRequests > 0 ? '#92400e' : 'var(--color-primary)' }}
               >
                 {overview.counts.pendingDsrRequests}
               </div>
@@ -135,15 +140,15 @@ export const AdminOverview: React.FC = () => {
 
           <div className="ad-card" style={{ marginBottom: '22px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-              <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0 }}>
-                Phân bố hồ sơ AI và Sức khỏe dịch vụ
+              <h2 style={{ fontSize: 'calc(1rem * var(--heading-scale, 1))', fontWeight: 700, margin: 0 }}>
+                Phân bố hồ sơ AI và Tình trạng dịch vụ
               </h2>
-              <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '13px' }}>
-                <span style={{ fontWeight: 700, color: health.status === 'UP' ? '#095744' : '#dc2626' }}>
-                  API Gateway: {health.status === 'UP' ? '200 OK' : 'CHECKING'} ({health.latencyMs ?? 0}ms)
+              <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '0.8125rem' }}>
+                <span style={{ fontWeight: 700, color: health.status === 'UP' ? 'var(--color-primary)' : '#b42318' }}>
+                  Cổng API: {health.status === 'UP' ? 'Hoạt động bình thường (200)' : 'Đang kiểm tra'} ({health.latencyMs ?? 0}ms)
                 </span>
                 <span style={{ color: '#475569' }}>
-                  Ngân sách FinOps: ${overview.finops.monthlyBudgetUsd.toFixed(2)}/tháng · Tiết kiệm mạng: ${overview.finops.networkSavingsMonthlyUsd.toFixed(2)}/tháng
+                  Ngân sách vận hành: ${overview.finops.monthlyBudgetUsd.toFixed(2)}/tháng · Tiết kiệm chi phí mạng: ${overview.finops.networkSavingsMonthlyUsd.toFixed(2)}/tháng
                 </span>
               </div>
             </div>
@@ -151,7 +156,7 @@ export const AdminOverview: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                  <span>Tỷ lệ hoàn tất AI</span>
+                  <span>Tỷ lệ hoàn tất chấm điểm AI</span>
                   <strong>{aiCompletedPct}%</strong>
                 </div>
                 <div className="ad-bar-track">
@@ -160,16 +165,16 @@ export const AdminOverview: React.FC = () => {
               </div>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                  <span>Tỷ lệ Strong Match</span>
+                  <span>Tỷ lệ rất phù hợp</span>
                   <strong>{strongMatchPct}%</strong>
                 </div>
                 <div className="ad-bar-track">
-                  <div className="ad-bar-fill" style={{ width: `${strongMatchPct}%`, backgroundColor: '#095744' }} />
+                  <div className="ad-bar-fill" style={{ width: `${strongMatchPct}%`, backgroundColor: 'var(--color-primary)' }} />
                 </div>
               </div>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                  <span>Nhánh Manual Review</span>
+                  <span>Tỷ lệ cần chấm thủ công</span>
                   <strong>{manualReviewPct}%</strong>
                 </div>
                 <div className="ad-bar-track">
@@ -182,10 +187,10 @@ export const AdminOverview: React.FC = () => {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
             <div className="ad-card">
               <h2 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 12px 0' }}>
-                Cảnh báo CloudWatch Alarms
+                Cảnh báo hệ thống (CloudWatch)
               </h2>
               {overview.alarms.length === 0 ? (
-                <p style={{ fontSize: '13px', color: '#64748b' }}>Chưa có dữ liệu alarm.</p>
+                <p style={{ fontSize: '13px', color: '#64748b' }}>Chưa có dữ liệu cảnh báo.</p>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {overview.alarms.map((al) => (
@@ -201,7 +206,7 @@ export const AdminOverview: React.FC = () => {
                         border: '1px solid #e2e8f0'
                       }}
                     >
-                      <span style={{ fontSize: '13px', fontWeight: 600 }}>{al.alarmName}</span>
+                      <span style={{ fontSize: '13px', fontWeight: 600 }}>{formatAlarmName(al.alarmName)}</span>
                       <span
                         className={`ad-badge ${
                           al.stateValue === 'OK'
@@ -211,7 +216,7 @@ export const AdminOverview: React.FC = () => {
                             : 'ad-badge-warn'
                         }`}
                       >
-                        {al.stateValue}
+                        {formatAlarmState(al.stateValue)}
                       </span>
                     </div>
                   ))}
@@ -221,7 +226,7 @@ export const AdminOverview: React.FC = () => {
 
             <div className="ad-card">
               <h2 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 12px 0' }}>
-                Lượt chạy Step Functions ({filteredExecutions.length})
+                Lượt chạy quy trình tự động ({filteredExecutions.length})
               </h2>
               {filteredExecutions.length === 0 ? (
                 <p style={{ fontSize: '13px', color: '#64748b' }}>Không có lượt chạy nào trong khoảng thời gian đã chọn.</p>
@@ -230,7 +235,7 @@ export const AdminOverview: React.FC = () => {
                   <table className="ad-table">
                     <thead>
                       <tr>
-                        <th>Execution</th>
+                        <th>Mã lượt chạy</th>
                         <th>Trạng thái</th>
                         <th>Thời điểm</th>
                       </tr>
@@ -249,7 +254,7 @@ export const AdminOverview: React.FC = () => {
                                   : 'ad-badge-warn'
                               }`}
                             >
-                              {ex.status}
+                              {formatExecutionStatus(ex.status)}
                             </span>
                           </td>
                           <td style={{ fontSize: '12px' }}>

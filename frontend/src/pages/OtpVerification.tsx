@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ShieldIcon, CheckIcon, AlertCircleIcon, MailIcon } from '../components/common/Icons';
-import { sendOtpViaSES } from '../services/sesService';
 import { validateOtp } from '../utils/validators';
 
 export const OtpVerification: React.FC = () => {
@@ -10,7 +9,7 @@ export const OtpVerification: React.FC = () => {
   const [searchParams] = useSearchParams();
   const emailParam = searchParams.get('email') || 'nguyen.van.an@cloudjob.vn';
 
-  const { verifyOtp, user, isLoading } = useAuth();
+  const { verifyOtp, resendOtp, user, isLoading } = useAuth();
 
   // 6 digit states
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -23,38 +22,7 @@ export const OtpVerification: React.FC = () => {
   const otpCode = digits.join('');
   const otpError = touched ? validateOtp(otpCode) : null;
 
-  // Active OTP code (auto-generated)
-  const [currentOtp, setCurrentOtp] = useState<string>(() => {
-    return sessionStorage.getItem('active_otp') || '123456';
-  });
-
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const hasSentInitialOtp = useRef<boolean>(false);
-
-  // Send email via AWS SES in the background
-  const sendEmailOtp = async (otpToSend: string) => {
-    try {
-      const res = await sendOtpViaSES(emailParam, otpToSend);
-      if (res.success) {
-        console.info(`[AWS SES] Đã gửi mã OTP đến ${emailParam}. MessageId:`, res.messageId);
-      } else {
-        console.warn(`[AWS SES Sandbox] Lưu ý: Email ${emailParam} chưa được cấp quyền nhận thư trên SES Sandbox.`, res.message);
-      }
-    } catch (err: unknown) {
-      console.error('[AWS SES] Lỗi kết nối gửi email:', err);
-    }
-  };
-
-  // On mount: generate OTP and trigger SES dispatch
-  useEffect(() => {
-    if (!hasSentInitialOtp.current) {
-      hasSentInitialOtp.current = true;
-      const initialOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      setCurrentOtp(initialOtp);
-      sessionStorage.setItem('active_otp', initialOtp);
-      sendEmailOtp(initialOtp);
-    }
-  }, [emailParam]);
 
   // 60-second countdown timer
   useEffect(() => {
@@ -95,33 +63,26 @@ export const OtpVerification: React.FC = () => {
     }
   };
 
-  // Quick fill helper for easy testing
-  const handleQuickFill = () => {
-    const splitDigits = currentOtp.split('');
-    setDigits(splitDigits);
-    setErrorMsg('');
-    inputRefs.current[5]?.focus();
-  };
-
   // Resend OTP handler
   const handleResend = async () => {
     if (countdown === 0 && !isResending) {
       setIsResending(true);
-      const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      setCurrentOtp(newOtp);
-      sessionStorage.setItem('active_otp', newOtp);
-      setCountdown(60);
-      setDigits(['', '', '', '', '', '']);
       setErrorMsg('');
-      setSuccessMsg('Đã gửi lại mã xác thực mới đến email của bạn.');
-      inputRefs.current[0]?.focus();
-
-      await sendEmailOtp(newOtp);
-      setIsResending(false);
-
-      setTimeout(() => {
-        setSuccessMsg('');
-      }, 4000);
+      try {
+        await resendOtp(emailParam);
+        setCountdown(60);
+        setDigits(['', '', '', '', '', '']);
+        setSuccessMsg('Đã gửi lại mã xác thực mới đến email của bạn.');
+        inputRefs.current[0]?.focus();
+        setTimeout(() => {
+          setSuccessMsg('');
+        }, 4000);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Không thể gửi lại mã xác thực';
+        setErrorMsg(msg);
+      } finally {
+        setIsResending(false);
+      }
     }
   };
 
@@ -134,11 +95,6 @@ export const OtpVerification: React.FC = () => {
     const err = validateOtp(code);
     if (err) {
       setErrorMsg(err);
-      return;
-    }
-
-    if (code !== currentOtp && code !== '123456') {
-      setErrorMsg('Mã OTP không chính xác hoặc đã hết hạn. Vui lòng kiểm tra lại.');
       return;
     }
 
@@ -189,18 +145,18 @@ export const OtpVerification: React.FC = () => {
             width: '60px',
             height: '60px',
             borderRadius: '50%',
-            backgroundColor: '#e6f4ef',
-            color: '#095744',
+            backgroundColor: 'var(--color-primary-light)',
+            color: 'var(--color-primary)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             margin: '0 auto 18px'
           }}
         >
-          <ShieldIcon size={30} color="#095744" />
+          <ShieldIcon size={30} color="var(--color-primary)" />
         </div>
 
-        <h1 style={{ fontSize: '22px', fontWeight: '800', color: '#003e2f', letterSpacing: '-0.02em', marginBottom: '8px' }}>
+        <h1 style={{ fontSize: '22px', fontWeight: '800', color: 'var(--color-primary)', letterSpacing: '-0.02em', marginBottom: '8px' }}>
           Xác thực tài khoản
         </h1>
         <p style={{ fontSize: '13.5px', color: '#6b7280', margin: '0 0 14px 0', lineHeight: 1.5 }}>
@@ -216,14 +172,14 @@ export const OtpVerification: React.FC = () => {
             borderRadius: '20px',
             fontWeight: '600',
             fontSize: '14px',
-            color: '#095744',
+            color: 'var(--color-primary)',
             marginBottom: '14px',
             display: 'inline-flex',
             alignItems: 'center',
             gap: '8px'
           }}
         >
-          <MailIcon size={15} color="#095744" />
+          <MailIcon size={15} color="var(--color-primary)" />
           <span>{emailParam}</span>
         </div>
 
@@ -256,8 +212,8 @@ export const OtpVerification: React.FC = () => {
         {successMsg && (
           <div
             style={{
-              backgroundColor: '#dcfce7',
-              color: '#15803d',
+              backgroundColor: 'var(--color-primary-light)',
+              color: 'var(--color-primary)',
               padding: '10px 14px',
               borderRadius: '6px',
               fontSize: '13px',
@@ -269,7 +225,7 @@ export const OtpVerification: React.FC = () => {
               textAlign: 'left'
             }}
           >
-            <CheckIcon size={16} color="#15803d" />
+            <CheckIcon size={16} color="var(--color-primary)" />
             <span>{successMsg}</span>
           </div>
         )}
@@ -301,7 +257,7 @@ export const OtpVerification: React.FC = () => {
                   height: '52px',
                   borderRadius: '8px',
                   border: `2px solid ${
-                    otpError ? '#dc2626' : digit ? '#095744' : '#d1d5db'
+                    otpError ? '#dc2626' : digit ? 'var(--color-primary)' : '#d1d5db'
                   }`,
                   textAlign: 'center',
                   fontSize: '22px',
@@ -309,7 +265,7 @@ export const OtpVerification: React.FC = () => {
                   color: '#191c1e',
                   outline: 'none',
                   backgroundColor: '#ffffff',
-                  boxShadow: digit ? '0 0 0 1px #095744' : 'none',
+                  boxShadow: digit ? '0 0 0 1px var(--color-primary)' : 'none',
                   transition: 'all 0.15s ease'
                 }}
               />
@@ -321,28 +277,6 @@ export const OtpVerification: React.FC = () => {
               {otpError}
             </div>
           )}
-
-          {/* Discreet Dev Auto-fill Link */}
-          <div style={{ marginBottom: '18px', fontSize: '11.5px', color: '#9ca3af' }}>
-            <span>Mã OTP thử nghiệm: </span>
-            <button
-              type="button"
-              onClick={handleQuickFill}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#095744',
-                fontWeight: '700',
-                cursor: 'pointer',
-                textDecoration: 'underline',
-                padding: '0 2px',
-                fontSize: '11.5px'
-              }}
-              title="Nhấn để tự động điền mã"
-            >
-              {currentOtp} (Nhấn để điền)
-            </button>
-          </div>
 
           {/* Countdown & Resend Button */}
           <div style={{ fontSize: '12.5px', marginBottom: '22px', color: '#6b7280' }}>
@@ -356,7 +290,7 @@ export const OtpVerification: React.FC = () => {
                 style={{
                   background: 'none',
                   border: 'none',
-                  color: '#095744',
+                  color: 'var(--color-primary)',
                   fontWeight: '700',
                   cursor: isResending ? 'wait' : 'pointer',
                   fontSize: '13px',
@@ -375,7 +309,7 @@ export const OtpVerification: React.FC = () => {
             style={{
               width: '100%',
               height: '46px',
-              backgroundColor: '#095744',
+              backgroundColor: 'var(--color-primary)',
               color: '#ffffff',
               border: 'none',
               borderRadius: '6px',
@@ -392,7 +326,7 @@ export const OtpVerification: React.FC = () => {
 
         {/* Bottom Back Links */}
         <div style={{ marginTop: '22px', display: 'flex', justifyContent: 'center', gap: '16px', fontSize: '12.5px', color: '#6b7280' }}>
-          <Link to="/register" style={{ color: '#095744', textDecoration: 'none', fontWeight: '500' }}>
+          <Link to="/register" style={{ color: 'var(--color-primary)', textDecoration: 'none', fontWeight: '500' }}>
             Đổi địa chỉ email
           </Link>
           <span>•</span>
