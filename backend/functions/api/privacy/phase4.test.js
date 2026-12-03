@@ -161,3 +161,96 @@ test('Admin API enforces admin role (403 for candidate) and supports single DLQ 
   assert.equal(ok.statusCode, 200);
   assert.deepEqual(sqsCalls, ['SendMessageCommand', 'DeleteMessageCommand']);
 });
+
+test('privacy export scopes every DynamoDB read to the authenticated candidate and limits application fields', async () => {
+  const queries = [];
+  const res = await handlePrivacy(
+    makeEvent('GET', '/api/v1/privacy/export-data', null),
+    {
+      docClient: {
+        send: async (cmd) => {
+          const input = cmd.input;
+          if (cmd.constructor.name === 'GetCommand') {
+            assert.equal(input.Key.PK, 'USER#usr_cdd_1');
+            return input.Key.SK === 'PROFILE'
+              ? { Item: { fullName: 'Candidate One', email: 'cdd@example.com', phone: '0900' } }
+              : {};
+          }
+          queries.push(input);
+          if (input.ExpressionAttributeValues?.[':prefix'] === 'APP#') {
+            return {
+              Items: [{
+                applicationId: 'app_1', jobId: 'job_1', status: 'SUBMITTED',
+                internalRecruiterNote: 'must not export', PK: 'APP#app_1'
+              }]
+            };
+          }
+          return { Items: [] };
+        }
+      }
+    }
+  );
+
+  assert.equal(res.statusCode, 200);
+  const payload = JSON.parse(res.body).data;
+  assert.equal(payload.userProfile.userId, 'usr_cdd_1');
+  assert.equal(payload.userProfile.email, 'cdd@example.com');
+  assert.deepEqual(payload.applications[0], { applicationId: 'app_1', jobId: 'job_1', status: 'SUBMITTED' });
+  assert.ok(queries.every((query) => query.ExpressionAttributeValues[':pk'] === 'USER#usr_cdd_1' || query.ExpressionAttributeValues[':upk'] === 'USER#usr_cdd_1'));
+});
+
+test('consent grant records an immutable purpose-specific log and updates only that profile consent', async () => {
+  const writes = [];
+  const res = await handlePrivacy(
+    makeEvent('POST', '/api/v1/privacy/consent', { purpose: 'EMAIL_NOTIFICATIONS', status: 'GRANTED', termsVersion: 'v2' }),
+    { docClient: { send: async (cmd) => { writes.push(cmd); return {}; } } }
+  );
+
+  assert.equal(res.statusCode, 200);
+  const log = writes.find((cmd) => cmd.constructor.name === 'PutCommand').input.Item;
+  const profileUpdate = writes.find((cmd) => cmd.constructor.name === 'UpdateCommand').input;
+  assert.match(log.SK, /^CONSENT#.+#EMAIL_NOTIFICATIONS$/);
+  assert.equal(log.status, 'GRANTED');
+  assert.equal(log.termsVersion, 'v2');
+  assert.match(profileUpdate.UpdateExpression, /consentEmailNotifications = :val/);
+  assert.equal(profileUpdate.ExpressionAttributeValues[':val'], true);
+});
+
+test('Admin routes reject unauthenticated and recruiter callers before querying or mutating', async () => {
+  let calls = 0;
+  const docClient = { send: async () => { calls += 1; return {}; } };
+  const unauthenticated = await handleAdmin(makeEvent('GET', '/api/v1/admin/overview', null, {}), { docClient });
+  const recruiter = await handleAdmin(
+    makeEvent('POST', '/api/v1/admin/dlq/redrive', { receiptHandle: 'rh', body: 'payload' }, {
+      sub: 'usr_rec_1', email: 'recruiter@example.com', 'cognito:groups': 'recruiter'
+    }),
+    { docClient, sqsClient: { send: async () => { calls += 1; return {}; } }, cvDlqUrl: 'dlq', cvQueueUrl: 'queue' }
+  );
+  assert.equal(unauthenticated.statusCode, 401);
+  assert.equal(recruiter.statusCode, 403);
+  assert.equal(calls, 0);
+});
+
+test('single DLQ redrive retains source message when forwarding to the work queue fails', async () => {
+  const sqsCalls = [];
+  const res = await handleAdmin(
+    makeEvent('POST', '/api/v1/admin/dlq/redrive', { receiptHandle: 'rh_1', body: '{"task":1}' }, {
+      sub: 'usr_adm_1', email: 'adm@example.com', 'cognito:groups': 'admin'
+    }),
+    {
+      cvQueueUrl: 'https://sqs/q',
+      cvDlqUrl: 'https://sqs/dlq',
+      sqsClient: {
+        send: async (cmd) => {
+          sqsCalls.push(cmd.constructor.name);
+          if (cmd.constructor.name === 'SendMessageCommand') throw new Error('queue unavailable');
+          return {};
+        }
+      }
+    }
+  );
+
+  assert.equal(res.statusCode, 500);
+  assert.deepEqual(sqsCalls, ['SendMessageCommand']);
+  assert.equal(sqsCalls.includes('DeleteMessageCommand'), false);
+});
