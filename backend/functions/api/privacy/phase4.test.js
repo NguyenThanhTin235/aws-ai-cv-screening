@@ -162,7 +162,7 @@ test('Admin API enforces admin role (403 for candidate) and supports single DLQ 
   assert.deepEqual(sqsCalls, ['SendMessageCommand', 'DeleteMessageCommand']);
 });
 
-test('privacy export scopes every DynamoDB read to the authenticated candidate and limits application fields', async () => {
+test('privacy export scopes every DynamoDB query to the authenticated candidate and limits application fields', async () => {
   const queries = [];
   const res = await handlePrivacy(
     makeEvent('GET', '/api/v1/privacy/export-data', null),
@@ -176,7 +176,7 @@ test('privacy export scopes every DynamoDB read to the authenticated candidate a
               ? { Item: { fullName: 'Candidate One', email: 'cdd@example.com', phone: '0900' } }
               : {};
           }
-          queries.push(input);
+          queries.push(cmd);
           if (input.ExpressionAttributeValues?.[':prefix'] === 'APP#') {
             return {
               Items: [{
@@ -196,7 +196,12 @@ test('privacy export scopes every DynamoDB read to the authenticated candidate a
   assert.equal(payload.userProfile.userId, 'usr_cdd_1');
   assert.equal(payload.userProfile.email, 'cdd@example.com');
   assert.deepEqual(payload.applications[0], { applicationId: 'app_1', jobId: 'job_1', status: 'SUBMITTED' });
-  assert.ok(queries.every((query) => query.ExpressionAttributeValues[':pk'] === 'USER#usr_cdd_1' || query.ExpressionAttributeValues[':upk'] === 'USER#usr_cdd_1'));
+  assert.equal(queries.length, 3);
+  assert.ok(queries.every((query) => query.constructor.name === 'QueryCommand'));
+  const inputs = queries.map((query) => query.input);
+  assert.ok(inputs.some((input) => input.ExpressionAttributeValues[':prefix'] === 'CV#' && input.ExpressionAttributeValues[':pk'] === 'USER#usr_cdd_1'));
+  assert.ok(inputs.some((input) => input.ExpressionAttributeValues[':prefix'] === 'CONSENT#' && input.ExpressionAttributeValues[':pk'] === 'USER#usr_cdd_1'));
+  assert.ok(inputs.some((input) => input.IndexName === 'GSI2' && input.ExpressionAttributeValues[':prefix'] === 'APP#' && input.ExpressionAttributeValues[':upk'] === 'USER#usr_cdd_1'));
 });
 
 test('consent grant records an immutable purpose-specific log and updates only that profile consent', async () => {
@@ -209,9 +214,11 @@ test('consent grant records an immutable purpose-specific log and updates only t
   assert.equal(res.statusCode, 200);
   const log = writes.find((cmd) => cmd.constructor.name === 'PutCommand').input.Item;
   const profileUpdate = writes.find((cmd) => cmd.constructor.name === 'UpdateCommand').input;
+  assert.equal(log.PK, 'USER#usr_cdd_1');
   assert.match(log.SK, /^CONSENT#.+#EMAIL_NOTIFICATIONS$/);
   assert.equal(log.status, 'GRANTED');
   assert.equal(log.termsVersion, 'v2');
+  assert.deepEqual(profileUpdate.Key, { PK: 'USER#usr_cdd_1', SK: 'PROFILE' });
   assert.match(profileUpdate.UpdateExpression, /consentEmailNotifications = :val/);
   assert.equal(profileUpdate.ExpressionAttributeValues[':val'], true);
 });
