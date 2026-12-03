@@ -28,6 +28,7 @@ export interface ComputeAndApiStackProps extends cdk.StackProps {
   encryptionKey?: kms.IKey;
   stateMachine?: sfn.IStateMachine;
   webSocketCallbackUrl?: string;
+  webSocketManagementApiArn: string;
   webAclArn?: string;
 }
 
@@ -40,6 +41,7 @@ export class ComputeAndApiStack extends cdk.Stack {
   public readonly applicationsFunction: lambda.Function;
   public readonly usersFunction: lambda.Function;
   public readonly aiReviewFunction: nodejs.NodejsFunction;
+  public readonly cvAssistantFunction: nodejs.NodejsFunction;
   public readonly privacyFunction: nodejs.NodejsFunction;
   public readonly dsrAnonymizeFunction: nodejs.NodejsFunction;
   public readonly adminFunction: nodejs.NodejsFunction;
@@ -222,12 +224,19 @@ export class ComputeAndApiStack extends cdk.Stack {
         TABLE_NAME: mainTable.tableName,
         QUARANTINE_BUCKET: quarantineBucket.bucketName,
         CV_QUEUE_URL: props.cvQueue?.queueUrl || '',
+        STATE_MACHINE_ARN: props.stateMachine?.stateMachineArn || '',
         SES_SENDER_EMAIL: config.notificationSenderEmail || 'tinthanhn81@gmail.com'
       }
     });
     mainTable.grantReadWriteData(this.applicationsFunction);
     quarantineBucket.grantPut(this.applicationsFunction);
     quarantineBucket.grantRead(this.applicationsFunction);
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(this.applicationsFunction);
+    }
+    if (props.stateMachine) {
+      props.stateMachine.grantStartExecution(this.applicationsFunction);
+    }
     if (props.cvQueue) {
       props.cvQueue.grantSendMessages(this.applicationsFunction);
     }
@@ -250,10 +259,17 @@ export class ComputeAndApiStack extends cdk.Stack {
       environment: {
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
-        TABLE_NAME: mainTable.tableName
+        TABLE_NAME: mainTable.tableName,
+        QUARANTINE_BUCKET: quarantineBucket.bucketName
       }
     });
     mainTable.grantReadWriteData(this.usersFunction);
+    quarantineBucket.grantReadWrite(this.usersFunction, 'quarantine/vault/*');
+    quarantineBucket.grantReadWrite(this.usersFunction, 'cv-vault/*');
+    quarantineBucket.grantReadWrite(this.usersFunction, 'cv-artifacts/vault/*');
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(this.usersFunction);
+    }
 
     // 4.5 AI Review, Rescore & Talent Pool Lambda Function (NodejsFunction with esbuild for Zod)
     const backendDir = path.join(__dirname, '../../../backend');
@@ -307,7 +323,74 @@ export class ComputeAndApiStack extends cdk.Stack {
       new iam.PolicyStatement({
         sid: 'AllowWebSocketPushFromManualReview',
         actions: ['execute-api:ManageConnections'],
-        resources: [`arn:aws:execute-api:${this.region}:${this.account}:*/*/@connections/*`]
+        resources: [props.webSocketManagementApiArn]
+      })
+    );
+
+    // 4.5b Candidate AI CV Assistant Lambda Function (General Improvement, Job Matching, Job Optimization, Versioning & PDF)
+    this.cvAssistantFunction = new nodejs.NodejsFunction(this, 'CvAssistantFunction', {
+      functionName: `${config.projectName}-${config.stage}-cv-assistant`,
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/cv-assistant/index.ts'),
+      timeout: cdk.Duration.seconds(29),
+      memorySize: 1024,
+      logGroup: new logs.LogGroup(this, 'CvAssistantLogGroup', {
+        retention: logs.RetentionDays.TWO_WEEKS,
+        removalPolicy: config.removalPolicy
+      }),
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node22'
+      },
+      environment: {
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        QUARANTINE_BUCKET: quarantineBucket.bucketName,
+        WS_API_ENDPOINT: props.webSocketCallbackUrl || '',
+        BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
+      }
+    });
+    mainTable.grantReadWriteData(this.cvAssistantFunction);
+    quarantineBucket.grantRead(this.cvAssistantFunction, 'cv-vault/*');
+    quarantineBucket.grantPut(this.cvAssistantFunction, 'cv-vault/*');
+    quarantineBucket.grantRead(this.cvAssistantFunction, 'quarantine/vault/*');
+    quarantineBucket.grantRead(this.cvAssistantFunction, 'cv-artifacts/vault/*');
+    quarantineBucket.grantPut(this.cvAssistantFunction, 'cv-artifacts/vault/*');
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(this.cvAssistantFunction);
+    }
+    this.cvAssistantFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowTextractCvAssistant',
+        actions: [
+          'textract:DetectDocumentText',
+          'textract:StartDocumentTextDetection',
+          'textract:GetDocumentTextDetection'
+        ],
+        resources: ['*']
+      })
+    );
+    this.cvAssistantFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowBedrockCvAssistant',
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0`,
+          'arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0',
+          'arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0'
+        ]
+      })
+    );
+    this.cvAssistantFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowWebSocketPushCvAssistant',
+        actions: ['execute-api:ManageConnections'],
+        resources: [props.webSocketManagementApiArn]
       })
     );
 
@@ -465,6 +548,13 @@ export class ComputeAndApiStack extends cdk.Stack {
     const rediscoveryResource = jobIdResource.addResource('talent-rediscovery');
     rediscoveryResource.addMethod('GET', new apigateway.LambdaIntegration(this.aiReviewFunction), cognitoAuthMethodOptions);
 
+    // Candidate AI CV Matching & Optimization on /api/v1/jobs/{id}/...
+    const jobCvMatchResource = jobIdResource.addResource('cv-match');
+    jobCvMatchResource.addMethod('ANY', new apigateway.LambdaIntegration(this.cvAssistantFunction), cognitoAuthMethodOptions);
+
+    const jobCvOptimizeResource = jobIdResource.addResource('cv-optimize');
+    jobCvOptimizeResource.addMethod('ANY', new apigateway.LambdaIntegration(this.cvAssistantFunction), cognitoAuthMethodOptions);
+
     // 4.5 Companies Resources & Endpoints
     const companiesResource = v1Resource.addResource('companies');
     // POST /api/v1/companies (Recruiter/Admin: create company profile)
@@ -549,8 +639,21 @@ export class ComputeAndApiStack extends cdk.Stack {
     usersMeCvsResource.addMethod('GET', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
     usersMeCvsResource.addMethod('POST', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
 
+    const usersMeCvsUploadUrlResource = usersMeCvsResource.addResource('upload-url');
+    usersMeCvsUploadUrlResource.addMethod('POST', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
+
     const usersMeCvIdResource = usersMeCvsResource.addResource('{cvId}');
     usersMeCvIdResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
+
+    const usersMeCvDefaultResource = usersMeCvIdResource.addResource('default');
+    usersMeCvDefaultResource.addMethod('PATCH', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
+
+    // Candidate AI CV Assistant & Versioning: /api/v1/cvs/{proxy+}
+    // Consolidated via greedy proxy to stay well below CloudFormation's 500-resource stack limit;
+    // defaultCorsPreflightOptions still attaches OPTIONS CORS headers automatically.
+    const cvsResource = v1Resource.addResource('cvs');
+    const cvsProxyResource = cvsResource.addResource('{proxy+}');
+    cvsProxyResource.addMethod('ANY', new apigateway.LambdaIntegration(this.cvAssistantFunction), cognitoAuthMethodOptions);
 
     // Candidate Profile alias: /api/v1/candidate/profile
     const candidateResource = v1Resource.addResource('candidate');
@@ -730,6 +833,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       this.jobsFunction,
       this.applicationsFunction,
       this.aiReviewFunction,
+      this.cvAssistantFunction,
       this.privacyFunction,
       this.adminFunction
     ];

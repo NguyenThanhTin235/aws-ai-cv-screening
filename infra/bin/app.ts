@@ -72,6 +72,10 @@ const computeAndApiStack = new ComputeAndApiStack(
     encryptionKey: storageAndQueueStack.encryptionKey,
     stateMachine: aiPipelineStack.stateMachine,
     webSocketCallbackUrl: aiPipelineStack.webSocketStage.callbackUrl,
+    webSocketManagementApiArn: aiPipelineStack.webSocketApi.arnForExecuteApiV2(
+      'POST/@connections/*',
+      config.stage
+    ),
     webAclArn: authAndEdgeStack.webAclArn,
     description: `Compute & API Stack for ${config.projectName} (${config.stage})`
   }
