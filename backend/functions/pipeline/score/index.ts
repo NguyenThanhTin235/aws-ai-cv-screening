@@ -45,6 +45,22 @@ export async function scoreApplication(event: ScoreEvent, deps: ScoreDeps = {}) 
   const sanitizedCvText = await body.transformToString();
   const job = (jobRes.Item || {}) as Record<string, unknown>;
 
+  const reqText = Array.isArray(job.requirements)
+    ? (job.requirements as string[]).filter(Boolean).join('\n- ')
+    : typeof job.requirements === 'string'
+    ? job.requirements
+    : '';
+  const benefitsText = Array.isArray(job.benefits)
+    ? (job.benefits as string[]).filter(Boolean).join('\n- ')
+    : '';
+  const combinedJobDescription = [
+    typeof job.description === 'string' ? job.description : '',
+    reqText ? `Yêu cầu ứng viên:\n- ${reqText}` : '',
+    benefitsText ? `Quyền lợi:\n- ${benefitsText}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
   const userPrompt = buildUserPrompt(
     {
       jobTitle: String(job.title || 'Unknown Role'),
@@ -55,7 +71,7 @@ export async function scoreApplication(event: ScoreEvent, deps: ScoreDeps = {}) 
         : Array.isArray(job.techStack)
         ? (job.techStack as string[])
         : [],
-      jobDescriptionText: String(job.description || job.requirements || '')
+      jobDescriptionText: combinedJobDescription
     },
     sanitizedCvText
   );

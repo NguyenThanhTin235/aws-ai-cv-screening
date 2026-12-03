@@ -522,6 +522,40 @@ export async function handleAiReview(
       assertCompanyAccess(user, String(app.companyId || ''));
 
       const now = new Date().toISOString();
+      const hourSlot = now.slice(0, 13);
+      const rateLimitTtl = Math.floor(Date.now() / 1000) + 3600;
+      let remainingRescoresThisHour = 2;
+
+      try {
+        const rateRes = await ddb.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: { PK: `RATELIMIT#${applicationId}`, SK: `RESCORE#${hourSlot}` },
+            UpdateExpression: 'SET #cnt = if_not_exists(#cnt, :zero) + :one, expire_at = :ttl',
+            ConditionExpression: 'attribute_not_exists(#cnt) OR #cnt < :max',
+            ExpressionAttributeNames: { '#cnt': 'count' },
+            ExpressionAttributeValues: {
+              ':zero': 0,
+              ':one': 1,
+              ':max': 3,
+              ':ttl': rateLimitTtl
+            },
+            ReturnValues: 'ALL_NEW'
+          })
+        );
+        const usedCount = Number((rateRes.Attributes as Record<string, unknown> | undefined)?.count || 1);
+        remainingRescoresThisHour = Math.max(0, 3 - usedCount);
+      } catch (rateErr: unknown) {
+        if ((rateErr as { name?: string })?.name === 'ConditionalCheckFailedException') {
+          return errorResponse(
+            'RATE_LIMIT_EXCEEDED',
+            'Đã vượt quá giới hạn chấm điểm lại (tối đa 3 lần/giờ cho mỗi hồ sơ).',
+            429
+          );
+        }
+        throw rateErr;
+      }
+
       try {
         await ddb.send(
           new UpdateCommand({
@@ -558,7 +592,7 @@ export async function handleAiReview(
         {
           applicationId,
           aiStatus: 'PENDING',
-          remainingRescoresThisHour: null,
+          remainingRescoresThisHour,
           message: 'Đã kích hoạt chấm điểm lại AI'
         },
         undefined,

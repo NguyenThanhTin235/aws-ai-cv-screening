@@ -3,9 +3,11 @@ import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
+  CopyObjectCommand,
   HeadObjectCommand,
   GetObjectTaggingCommand
 } from '@aws-sdk/client-s3';
+import { SFNClient, StartExecutionCommand } from '@aws-sdk/client-sfn';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
@@ -34,11 +36,34 @@ import {
 const region = process.env.AWS_REGION || 'us-east-1';
 const QUARANTINE_BUCKET = process.env.QUARANTINE_BUCKET || 'cv-portal-dev-quarantine-145443242997';
 const CV_QUEUE_URL = process.env.CV_QUEUE_URL || '';
+const STATE_MACHINE_ARN = process.env.STATE_MACHINE_ARN || '';
 
-const s3Client = new S3Client({ region });
-const sqsClient = new SQSClient({ region });
+const defaultS3Client = new S3Client({ region });
+const defaultSqsClient = new SQSClient({ region });
+const defaultSfnClient = new SFNClient({ region });
 
-export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
+export interface ApplicationsDeps {
+  docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  s3Client?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  sqsClient?: { send: (cmd: unknown) => Promise<unknown> };
+  sfnClient?: { send: (cmd: unknown) => Promise<unknown> };
+  tableName?: string;
+  bucketName?: string;
+  stateMachineArn?: string;
+}
+
+export async function handleApplications(
+  event: APIGatewayProxyEvent,
+  deps: ApplicationsDeps = {}
+): Promise<APIGatewayProxyResult> {
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const s3Client = deps.s3Client || (defaultS3Client as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const sqsClient = deps.sqsClient || (defaultSqsClient as unknown as { send: (cmd: unknown) => Promise<unknown> });
+  const sfnClient = deps.sfnClient || (defaultSfnClient as unknown as { send: (cmd: unknown) => Promise<unknown> });
+  const tableName = deps.tableName || TABLE_NAME;
+  const bucketName = deps.bucketName || QUARANTINE_BUCKET;
+  const stateMachineArn = deps.stateMachineArn || STATE_MACHINE_ARN;
+
   const method = event.httpMethod || 'GET';
   const path = event.path || '';
   const pathParams = event.pathParameters || {};
@@ -110,7 +135,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         }
       });
 
-      const uploadUrl = await getSignedUrl(s3Client, putCommand, { expiresIn: 300 });
+      const uploadUrl = await getSignedUrl(s3Client as unknown as S3Client, putCommand, { expiresIn: 300 });
 
       return successResponse({
         uploadUrl,
@@ -132,8 +157,11 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       const body = JSON.parse(event.body);
       const {
         jobId,
-        documentId,
-        s3Key,
+        cvSource = 'DIRECT_UPLOAD',
+        cvId,
+        versionId,
+        documentId: rawDocumentId,
+        s3Key: rawS3Key,
         candidateName,
         candidateEmail,
         candidatePhone,
@@ -145,7 +173,12 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         statusDate
       } = body;
 
-      if (!jobId || !documentId || !s3Key) {
+      const isVaultSubmission = cvSource === 'VAULT_VERSION' || Boolean(cvId && versionId);
+
+      if (!jobId) {
+        return errorResponse('BAD_REQUEST', 'Thiếu thông tin bắt buộc: jobId', 400);
+      }
+      if (!isVaultSubmission && (!rawDocumentId || !rawS3Key)) {
         return errorResponse('BAD_REQUEST', 'Thiếu thông tin bắt buộc: jobId, documentId, hoặc s3Key', 400);
       }
 
@@ -158,9 +191,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       // Fetch Job Details for Denormalization
-      const jobRes = await docClient.send(
+      const jobRes = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -169,129 +202,205 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
 
-      const job = jobRes.Item;
-      const expectedS3Key = `quarantine/${job.companyId || 'general'}/${jobId}/${documentId}.pdf`;
-      if (s3Key !== expectedS3Key) {
-        return errorResponse(
-          'BAD_REQUEST',
-          'Đường dẫn tệp CV (s3Key) không khớp với khóa do hệ thống cấp.',
-          400
-        );
-      }
-
-      let headVersionId: string | undefined;
-      try {
-        const headRes = await s3Client.send(
-          new HeadObjectCommand({
-            Bucket: QUARANTINE_BUCKET,
-            Key: s3Key
-          })
-        );
-        headVersionId = headRes.VersionId;
-      } catch {
-        return errorResponse(
-          'BAD_REQUEST',
-          'Tệp CV chưa được tải lên S3 Quarantine. Vui lòng thử tải lên lại.',
-          400
-        );
-      }
+      const job = jobRes.Item as Record<string, unknown>;
       const now = new Date().toISOString();
       const applicationId = `app_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+
+      let documentId = String(rawDocumentId || `doc_${Date.now()}`);
+      let s3Key = String(rawS3Key || '');
+      let headVersionId: string | undefined;
+      let submittedCvSnapshot: Record<string, unknown> | undefined;
+      let targetCvName = cvName || 'CV_Ung_Tuyen.pdf';
+
+      if (isVaultSubmission) {
+        if (!cvId || !versionId) {
+          return errorResponse('BAD_REQUEST', 'Thiếu cvId hoặc versionId để nộp hồ sơ từ Kho CV.', 400);
+        }
+
+        const [cvRes, verRes] = await Promise.all([
+          ddb.send(new GetCommand({ TableName: tableName, Key: { PK: `USER#${user.userId}`, SK: `CV#${cvId}` } })),
+          ddb.send(new GetCommand({ TableName: tableName, Key: { PK: `CV#${cvId}`, SK: `VER#${versionId}` } }))
+        ]);
+
+        const cvItem = cvRes.Item as Record<string, unknown> | undefined;
+        const verItem = verRes.Item as Record<string, unknown> | undefined;
+        if (!cvItem || !verItem) {
+          return errorResponse('NOT_FOUND', 'Không tìm thấy phiên bản CV được chọn trong Kho CV.', 404);
+        }
+        if (verItem.userId && verItem.userId !== user.userId && user.role !== 'admin') {
+          return errorResponse('FORBIDDEN', 'Bạn không có quyền sử dụng phiên bản CV của người khác.', 403);
+        }
+
+        const sourcePdfKey = String(verItem.pdfS3Key || cvItem.originalS3Key || cvItem.s3Key || '');
+        const immutablePdfS3Key = `submitted-snapshots/${String(job.companyId || 'general')}/${jobId}/${applicationId}.pdf`;
+        s3Key = immutablePdfS3Key;
+        targetCvName = cvName || `${String(cvItem.title || cvItem.fileName || 'CV')}_${versionId}.pdf`;
+
+        const copyRes = await s3Client.send(
+          new CopyObjectCommand({
+            Bucket: bucketName,
+            CopySource: `${bucketName}/${sourcePdfKey}`,
+            Key: immutablePdfS3Key
+          })
+        );
+        const copiedVersionId = String((copyRes as { VersionId?: string })?.VersionId || 'v1');
+
+        if (typeof verItem.sanitizedTextS3Key === 'string' && verItem.sanitizedTextS3Key) {
+          try {
+            await s3Client.send(
+              new CopyObjectCommand({
+                Bucket: bucketName,
+                CopySource: `${bucketName}/${verItem.sanitizedTextS3Key}`,
+                Key: `verified/${applicationId}/sanitized.txt`
+              })
+            );
+          } catch {
+            // Non-fatal: pipeline will fallback to INITIAL OCR if sanitized.txt is absent
+          }
+        }
+
+        submittedCvSnapshot = {
+          sourceType: 'VAULT_VERSION',
+          sourceCvId: cvId,
+          sourceVersionId: versionId,
+          sourceVersionType: verItem.versionType || 'ORIGINAL',
+          immutablePdfS3Key,
+          immutablePdfS3VersionId: copiedVersionId,
+          sha256Hash: verItem.sha256Hash || '',
+          frozenAt: now
+        };
+      } else {
+        const expectedS3Key = `quarantine/${job.companyId || 'general'}/${jobId}/${documentId}.pdf`;
+        if (s3Key !== expectedS3Key) {
+          return errorResponse(
+            'BAD_REQUEST',
+            'Đường dẫn tệp CV (s3Key) không khớp với khóa do hệ thống cấp.',
+            400
+          );
+        }
+
+        try {
+          const headRes = await s3Client.send(
+            new HeadObjectCommand({
+              Bucket: bucketName,
+              Key: s3Key
+            })
+          );
+          headVersionId = headRes.VersionId as string | undefined;
+        } catch {
+          return errorResponse(
+            'BAD_REQUEST',
+            'Tệp CV chưa được tải lên S3 Quarantine. Vui lòng thử tải lên lại.',
+            400
+          );
+        }
+      }
+
       const targetStatus = initialStatus || 'SUBMITTED';
       const targetStatusMessage =
         statusMessage || 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng';
       const targetStatusDate = statusDate || now.split('T')[0];
-      const targetCvName = cvName || 'CV_Ung_Tuyen.pdf';
+
+      const transactItems: Array<Record<string, unknown>> = [
+        {
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `APP#${applicationId}`,
+              SK: 'METADATA',
+              GSI1PK: `JOB#${jobId}`,
+              GSI1SK: `SCORE#000#${applicationId}`,
+              GSI2PK: `USER#${user.userId}`,
+              GSI2SK: `APP#${now}`,
+              entityType: 'APPLICATION',
+              applicationId,
+              jobId,
+              jobTitle: job.title,
+              companyId: job.companyId,
+              companyName: job.companyName,
+              candidateId: user.userId,
+              candidateName: candidateName || user.fullName || 'Ứng viên',
+              candidateEmail: candidateEmail || user.email,
+              candidatePhone: candidatePhone || '',
+              documentId,
+              s3Key,
+              cvName: targetCvName,
+              ...(submittedCvSnapshot ? { submittedCvSnapshot } : {}),
+              status: targetStatus,
+              statusMessage: targetStatusMessage,
+              statusDate: targetStatusDate,
+              aiStatus: 'PENDING',
+              aiScore: 0,
+              matchLevel: 'PENDING',
+              consentTalentPool: Boolean(consentTalentPool),
+              submittedAt: now,
+              updatedAt: now
+            }
+          }
+        },
+        {
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `USER#${user.userId}`,
+              SK: `ACTIVE_APP#${jobId}`,
+              entityType: 'ACTIVE_APP_LOCK',
+              applicationId,
+              jobId,
+              createdAt: now
+            },
+            ConditionExpression: 'attribute_not_exists(PK)'
+          }
+        },
+        {
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `USER#${user.userId}`,
+              SK: `CONSENT#${now}#AI_SCREENING`,
+              entityType: 'CONSENT_LOG',
+              consentType: 'AI_SCREENING',
+              jobId,
+              grantedAt: now
+            }
+          }
+        }
+      ];
+
+      if (isVaultSubmission && cvId && versionId) {
+        transactItems.push({
+          Update: {
+            TableName: tableName,
+            Key: { PK: `CV#${cvId}`, SK: `VER#${versionId}` },
+            UpdateExpression: 'SET usedInApplicationCount = if_not_exists(usedInApplicationCount, :zero) + :one',
+            ExpressionAttributeValues: { ':zero': 0, ':one': 1 }
+          }
+        });
+      } else {
+        transactItems.push({
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `DOC#${documentId}`,
+              SK: 'METADATA',
+              entityType: 'DOC_POINTER',
+              documentId,
+              applicationId,
+              jobId,
+              companyId: job.companyId,
+              s3Key,
+              createdAt: now
+            },
+            ConditionExpression: 'attribute_not_exists(PK)'
+          }
+        });
+      }
 
       // Execute TransactWriteItems to guarantee idempotency and anti-duplicate submission
       try {
-        await docClient.send(
+        await ddb.send(
           new TransactWriteCommand({
-            TransactItems: [
-              // 1. Application Entity
-              {
-                Put: {
-                  TableName: TABLE_NAME,
-                  Item: {
-                    PK: `APP#${applicationId}`,
-                    SK: 'METADATA',
-                    GSI1PK: `JOB#${jobId}`,
-                    GSI1SK: `SCORE#000#${applicationId}`,
-                    GSI2PK: `USER#${user.userId}`,
-                    GSI2SK: `APP#${now}`,
-                    entityType: 'APPLICATION',
-                    applicationId,
-                    jobId,
-                    jobTitle: job.title,
-                    companyId: job.companyId,
-                    companyName: job.companyName,
-                    candidateId: user.userId,
-                    candidateName: candidateName || user.fullName || 'Ứng viên',
-                    candidateEmail: candidateEmail || user.email,
-                    candidatePhone: candidatePhone || '',
-                    documentId,
-                    s3Key,
-                    cvName: targetCvName,
-                    status: targetStatus,
-                    statusMessage: targetStatusMessage,
-                    statusDate: targetStatusDate,
-                    aiStatus: 'PENDING',
-                    aiScore: 0,
-                    matchLevel: 'PENDING',
-                    consentTalentPool: Boolean(consentTalentPool),
-                    submittedAt: now,
-                    updatedAt: now
-                  }
-                }
-              },
-              // 2. Active Application Anti-Duplicate Lock
-              {
-                Put: {
-                  TableName: TABLE_NAME,
-                  Item: {
-                    PK: `USER#${user.userId}`,
-                    SK: `ACTIVE_APP#${jobId}`,
-                    entityType: 'ACTIVE_APP_LOCK',
-                    applicationId,
-                    jobId,
-                    createdAt: now
-                  },
-                  ConditionExpression: 'attribute_not_exists(PK)'
-                }
-              },
-              // 3. User Consent Audit Record
-              {
-                Put: {
-                  TableName: TABLE_NAME,
-                  Item: {
-                    PK: `USER#${user.userId}`,
-                    SK: `CONSENT#${now}#AI_SCREENING`,
-                    entityType: 'CONSENT_LOG',
-                    consentType: 'AI_SCREENING',
-                    jobId,
-                    grantedAt: now
-                  }
-                }
-              },
-              // 4. Document Pointer for GuardDuty -> Step Functions lookup
-              {
-                Put: {
-                  TableName: TABLE_NAME,
-                  Item: {
-                    PK: `DOC#${documentId}`,
-                    SK: 'METADATA',
-                    entityType: 'DOC_POINTER',
-                    documentId,
-                    applicationId,
-                    jobId,
-                    companyId: job.companyId,
-                    s3Key,
-                    createdAt: now
-                  },
-                  ConditionExpression: 'attribute_not_exists(PK)'
-                }
-              }
-            ]
+            TransactItems: transactItems as never
           })
         );
       } catch (err: unknown) {
@@ -306,8 +415,21 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         throw err;
       }
 
+      if (isVaultSubmission && stateMachineArn) {
+        try {
+          await sfnClient.send(
+            new StartExecutionCommand({
+              stateMachineArn,
+              input: JSON.stringify({ mode: 'RESCORE', applicationId })
+            })
+          );
+        } catch (sfnErr) {
+          console.warn('[Vault Application SFN Warning]:', sfnErr);
+        }
+      }
+
       // Fallback if GuardDuty finished scanning before candidate clicked Submit (>65s)
-      if (CV_QUEUE_URL) {
+      if (!isVaultSubmission && CV_QUEUE_URL) {
         try {
           const tagRes = await s3Client.send(
             new GetObjectTaggingCommand({
@@ -315,7 +437,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
               Key: s3Key
             })
           );
-          const isClean = (tagRes.TagSet || []).some(
+          const tagSet = (tagRes.TagSet as Array<{ Key?: string; Value?: string }> | undefined) || [];
+          const isClean = tagSet.some(
             (t) => t.Key === 'GuardDutyMalwareScanStatus' && t.Value === 'NO_THREATS_FOUND'
           );
           if (isClean) {
@@ -527,20 +650,21 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       return successResponse(res.Items || []);
     }
 
-    // 6. POST /api/v1/applications/{id}/cv-access-url or GET /api/v1/applications/{id}/cv-url (Presigned GET URL + Audit Log AP29)
+    // 6. POST /api/v1/applications/{id}/cv-access-url or GET /api/v1/applications/{id}/cv-url
     if (
       (method === 'POST' && path.includes('/applications/') && path.endsWith('/cv-access-url')) ||
       (method === 'GET' && path.includes('/applications/') && path.endsWith('/cv-url'))
     ) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      const isCandidateGet = method === 'GET' && path.endsWith('/cv-url');
+      assertRole(user, isCandidateGet ? ['candidate', 'recruiter', 'admin'] : ['recruiter', 'admin']);
 
       const rawAppId = pathParams.id || path.split('/applications/')[1]?.split('/')[0];
       const applicationId = rawAppId.startsWith('app_') ? rawAppId : `app_${rawAppId}`;
 
-      const appRes = await docClient.send(
+      const appRes = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `APP#${applicationId}`, SK: 'METADATA' }
         })
       );
@@ -549,19 +673,25 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy đơn ứng tuyển: ${applicationId}`, 404);
       }
 
-      const app = appRes.Item;
-      assertCompanyAccess(user, app.companyId);
+      const app = appRes.Item as Record<string, unknown>;
+      if (user.role === 'candidate') {
+        if (app.candidateId !== user.userId) {
+          return errorResponse('FORBIDDEN', 'Bạn không có quyền tải CV của đơn ứng tuyển này.', 403);
+        }
+      } else {
+        assertCompanyAccess(user, String(app.companyId || ''));
+      }
 
       const grantId = `grant_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const now = new Date().toISOString();
 
       const getCommand = new GetObjectCommand({
-        Bucket: QUARANTINE_BUCKET,
-        Key: app.s3Key,
-        ResponseContentDisposition: `inline; filename="${encodeURIComponent(app.candidateName || 'resume')}.pdf"`
+        Bucket: bucketName,
+        Key: String(app.s3Key || ''),
+        ResponseContentDisposition: `inline; filename="${encodeURIComponent(String(app.candidateName || 'resume'))}.pdf"`
       });
 
-      const downloadUrl = await getSignedUrl(s3Client, getCommand, { expiresIn: 300 });
+      const downloadUrl = await getSignedUrl(s3Client as unknown as S3Client, getCommand, { expiresIn: 300 });
 
       // Write immutable audit log record to DynamoDB (NFR-SEC-05)
       await docClient.send(
@@ -759,4 +889,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       500
     );
   }
+}
+
+export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
+  return handleApplications(event);
 };

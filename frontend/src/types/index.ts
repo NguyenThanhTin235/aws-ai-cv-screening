@@ -164,9 +164,15 @@ export interface RediscoveryCandidate {
 }
 
 export interface WsApplicationStatusEvent {
-  type: 'APPLICATION_AI_STATUS' | 'NOTIFICATION_CREATED';
+  type: 'APPLICATION_AI_STATUS' | 'NOTIFICATION_CREATED' | 'CV_AI_TASK_STATUS';
   applicationId?: string;
   jobId?: string;
+  cvId?: string;
+  versionId?: string;
+  taskType?: string;
+  status?: string;
+  matchingScore?: number;
+  score?: number;
   aiStatus?: AiStatus;
   aiScore?: number;
   matchLevel?: MatchLevel;
@@ -419,6 +425,255 @@ export interface NotificationsListResponse {
   unreadCount: number;
   nextCursor: string | null;
 }
+
+// --- AI CV Improvement, Job Matching & Versioning Types ---
+
+export type CvVersionType = 'ORIGINAL' | 'GENERAL_IMPROVED' | 'JOB_OPTIMIZED' | 'RESTORED';
+
+export interface StructuredCvBullet {
+  blockId: string;
+  text: string;
+}
+
+export interface StructuredCvWorkItem {
+  itemId: string;
+  company: string;
+  role: string;
+  startDate: string;
+  endDate: string;
+  isCurrent?: boolean;
+  location?: string;
+  bullets: StructuredCvBullet[];
+}
+
+export interface StructuredCvProjectItem {
+  itemId: string;
+  name: string;
+  role?: string;
+  period?: string;
+  techStack: string[];
+  bullets: StructuredCvBullet[];
+}
+
+export interface StructuredCvSkillGroup {
+  groupId: string;
+  category: string;
+  items: string[];
+}
+
+export interface StructuredCvEducationItem {
+  itemId: string;
+  institution: string;
+  degree: string;
+  major?: string;
+  graduationYear?: string;
+  gpa?: string;
+}
+
+export interface StructuredCvCertificationItem {
+  itemId: string;
+  name: string;
+  issuer: string;
+  issueDate?: string;
+  credentialId?: string;
+}
+
+export interface StructuredCvDocument {
+  schemaVersion: '1.0';
+  language: 'vi' | 'en' | 'mixed';
+  personalInfo: {
+    fullName: string;
+    headline?: string;
+    email?: string;
+    phone?: string;
+    location?: string;
+    links: Array<{ label: string; url: string }>;
+  };
+  summary: {
+    blockId: string;
+    content: string;
+  };
+  workExperience: StructuredCvWorkItem[];
+  projects: StructuredCvProjectItem[];
+  skills: StructuredCvSkillGroup[];
+  education: StructuredCvEducationItem[];
+  certifications: StructuredCvCertificationItem[];
+  achievements: StructuredCvBullet[];
+}
+
+export interface CvVaultItem {
+  cvId: string;
+  userId?: string;
+  title?: string;
+  fileName: string;
+  fileSize: number | string;
+  s3Key?: string;
+  originalS3Key?: string;
+  isDefault: boolean;
+  parseStatus?: 'UPLOADING' | 'UPLOADED' | 'CLEAN_VERIFIED' | 'SCANNING' | 'PARSING' | 'READY' | 'QUARANTINED' | 'FAILED';
+  latestVersionNumber?: number;
+  latestVersionId?: string;
+  versionCount?: number;
+  uploadedAt: string;
+  updatedAt?: string;
+}
+
+export interface CvVersionItem {
+  cvId: string;
+  versionId: string;
+  versionNumber: number;
+  versionType: CvVersionType;
+  parentVersionId?: string | null;
+  restoredFromVersionId?: string;
+  targetJobId?: string;
+  targetJobTitle?: string;
+  sourceSessionId?: string;
+  pdfS3Key?: string;
+  sha256Hash?: string;
+  changeSummary: string;
+  usedInApplicationCount?: number;
+  createdAt: string;
+  downloadUrl?: string | null;
+}
+
+export type RecommendationSection =
+  | 'SUMMARY'
+  | 'WORK_EXPERIENCE'
+  | 'PROJECTS'
+  | 'SKILLS'
+  | 'EDUCATION'
+  | 'CERTIFICATIONS'
+  | 'ACHIEVEMENTS'
+  | 'STRUCTURE';
+
+export type RecommendationChangeType = 'REWRITE' | 'REORDER' | 'HIGHLIGHT' | 'CLARIFY_MISSING_FACT';
+export type RecommendationPriority = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface RecommendationItem {
+  recommendationId: string;
+  section: RecommendationSection;
+  targetBlockId: string;
+  changeType: RecommendationChangeType;
+  priority: RecommendationPriority;
+  currentContent: string;
+  proposedContent: string;
+  rationale: string;
+  matchedJobRequirement?: string;
+  requiresCandidateConfirmation: boolean;
+  confirmationPrompt?: string;
+  groundingEvidenceBlockIds: string[];
+  groundingWarning?: string;
+}
+
+export interface RecommendationDecisionState {
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'EDITED';
+  candidateFactConfirmed?: boolean;
+  editedText?: string;
+  rewriteCount: number;
+  updatedAt?: string;
+}
+
+export interface GeneralCvAnalysisResult {
+  overallQualityScore: number;
+  qualityLevel: 'EXCELLENT' | 'GOOD' | 'FAIR' | 'NEEDS_WORK';
+  executiveSummary: string;
+  sectionAssessments: Array<{
+    section: RecommendationSection;
+    completenessScore: number;
+    status: 'STRONG' | 'NEEDS_POLISH' | 'NEEDS_IMPROVEMENT' | 'MISSING';
+    findings: string[];
+  }>;
+  strengths: string[];
+  weaknesses: string[];
+  detectedIssues: Array<{
+    issueType: string;
+    sourceBlockId?: string;
+    excerpt: string;
+    explanation: string;
+  }>;
+  improvementPriorityOrder: string[];
+  recommendations: RecommendationItem[];
+}
+
+export interface CandidateJobMatchResult {
+  matchingScore: number;
+  matchBand: 'STRONG_MATCH' | 'POTENTIAL_MATCH' | 'PARTIAL_MATCH' | 'LOW_MATCH';
+  disclaimer: string;
+  scoreBreakdown: {
+    technicalSkills: { score: number; maxScore: number; weight: number };
+    workExperienceAndProjects: { score: number; maxScore: number; weight: number };
+    educationAndCertifications: { score: number; maxScore: number; weight: number };
+    softSkillsAndPresentation: { score: number; maxScore: number; weight: number };
+  };
+  matchedSkills: Array<{
+    skill: string;
+    requirementType: 'REQUIRED' | 'PREFERRED';
+    evidenceBlockIds: string[];
+    evidenceNote: string;
+  }>;
+  missingOrUnstatedSkills: Array<{
+    skill: string;
+    requirementType: 'REQUIRED' | 'PREFERRED';
+    gapAnalysis: string;
+  }>;
+  relevantExperiences: Array<{
+    sourceItemId: string;
+    relevanceSummary: string;
+  }>;
+  unmetRequirements: Array<{
+    requirementText: string;
+    isMandatory: boolean;
+    reason: string;
+  }>;
+  strengthsToHighlight: string[];
+  improvementAreas: string[];
+  overallExplanation: string;
+}
+
+export interface JobSpecificOptimizationResult {
+  targetJobId: string;
+  optimizationSummary: string;
+  suggestedSectionOrder?: RecommendationSection[];
+  recommendations: RecommendationItem[];
+}
+
+export interface CvVersionComparison {
+  cvId: string;
+  fromVersion: CvVersionItem;
+  toVersion: CvVersionItem;
+  fromPdfUrl: string | null;
+  toPdfUrl: string | null;
+  diff: {
+    summary: {
+      addedCount: number;
+      modifiedCount: number;
+      removedCount: number;
+      unchangedCount: number;
+    };
+    sections: Array<{
+      section: string;
+      label: string;
+      changes: Array<{
+        blockId: string;
+        status: 'ADDED' | 'MODIFIED' | 'REMOVED' | 'UNCHANGED';
+        before?: string;
+        after?: string;
+      }>;
+    }>;
+  };
+}
+
+export interface SubmittedCvSnapshot {
+  sourceType: 'VAULT_VERSION' | 'DIRECT_UPLOAD';
+  sourceCvId?: string;
+  sourceVersionId?: string;
+  sourceVersionType?: CvVersionType;
+  immutablePdfS3Key: string;
+  immutablePdfS3VersionId?: string;
+  sha256Hash?: string;
+  frozenAt: string;
+}
+
 
 
 

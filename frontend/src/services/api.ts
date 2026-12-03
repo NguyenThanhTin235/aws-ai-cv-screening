@@ -21,7 +21,17 @@ import {
   CmsArticleCategory,
   NotificationItem,
   NotificationPreferences,
-  NotificationsListResponse
+  NotificationsListResponse,
+  CvVaultItem,
+  CvVersionItem,
+  CvVersionType,
+  StructuredCvDocument,
+  GeneralCvAnalysisResult,
+  CandidateJobMatchResult,
+  JobSpecificOptimizationResult,
+  RecommendationItem,
+  RecommendationDecisionState,
+  CvVersionComparison
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -271,12 +281,48 @@ class ApiService {
   }
 
   /**
+   * Step 3a: Upload file directly to S3 Quarantine via Presigned URL (with optional progress callback)
+   */
+  public async uploadFileToS3WithProgress(
+    uploadUrl: string,
+    file: File,
+    onProgress?: (percent: number) => void
+  ): Promise<boolean> {
+    if (!onProgress) {
+      return this.uploadFileToS3(uploadUrl, file);
+    }
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl);
+      xhr.setRequestHeader('Content-Type', 'application/pdf');
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100);
+          resolve(true);
+        } else {
+          reject(new Error(`Tải tệp lên S3 thất bại (HTTP ${xhr.status}: ${xhr.statusText})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Lỗi kết nối khi tải tệp CV lên S3.'));
+      xhr.send(file);
+    });
+  }
+
+  /**
    * Step 3b: POST /api/v1/applications (Submit application with DynamoDB TransactWriteItems)
    */
   public async submitApplication(payload: {
     jobId: string;
-    documentId: string;
-    s3Key: string;
+    cvSource?: 'VAULT_VERSION' | 'DIRECT_UPLOAD';
+    cvId?: string;
+    versionId?: string;
+    documentId?: string;
+    s3Key?: string;
     candidateName?: string;
     candidateEmail?: string;
     candidatePhone?: string;
@@ -379,10 +425,14 @@ class ApiService {
   }
 
   /**
-   * CV Vault: POST /api/v1/users/me/cvs
+   * CV Vault: POST /api/v1/users/me/cvs/upload-url
    */
-  public async saveCvToVault(payload: { fileName: string; fileSize: number; s3Key: string; isDefault?: boolean }): Promise<any> {
-    const res = await this.request<ApiResponse<any>>('/api/v1/users/me/cvs', {
+  public async requestVaultCvUploadUrl(payload: {
+    fileName: string;
+    fileType: 'PDF';
+    fileSize: number;
+  }): Promise<{ uploadUrl: string; s3Key: string; documentId: string; expiresInSeconds: number }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/users/me/cvs/upload-url', {
       method: 'POST',
       body: JSON.stringify(payload)
     });
@@ -390,12 +440,277 @@ class ApiService {
   }
 
   /**
+   * CV Vault: POST /api/v1/users/me/cvs
+   */
+  public async saveCvToVault(payload: {
+    fileName: string;
+    fileSize: number;
+    s3Key: string;
+    documentId?: string;
+    isDefault?: boolean;
+  }): Promise<CvVaultItem> {
+    const res = await this.request<ApiResponse<CvVaultItem>>('/api/v1/users/me/cvs', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  /**
+   * CV Vault: PATCH /api/v1/users/me/cvs/{cvId}/default
+   */
+  public async setDefaultVaultCv(cvId: string): Promise<{ cvId: string; isDefault: boolean }> {
+    const res = await this.request<ApiResponse<{ cvId: string; isDefault: boolean }>>(
+      `/api/v1/users/me/cvs/${encodeURIComponent(cvId)}/default`,
+      { method: 'PATCH' }
+    );
+    return res.data;
+  }
+
+  /**
    * CV Vault: DELETE /api/v1/users/me/cvs/{cvId}
    */
   public async deleteCvFromVault(cvId: string): Promise<any> {
-    const res = await this.request<ApiResponse<any>>(`/api/v1/users/me/cvs/${cvId}`, {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/users/me/cvs/${encodeURIComponent(cvId)}`, {
       method: 'DELETE'
     });
+    return res.data;
+  }
+
+  // --- AI CV Improvement, Job Matching & Versioning APIs ---
+
+  public async getCvDetail(cvId: string): Promise<{
+    cv: CvVaultItem;
+    versions: CvVersionItem[];
+    downloadUrl: string | null;
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/cvs/${encodeURIComponent(cvId)}`);
+    return res.data;
+  }
+
+  public async parseVaultCv(cvId: string, versionId = 'v0001'): Promise<{
+    cv: CvVaultItem;
+    version: CvVersionItem;
+    structuredDocument: StructuredCvDocument;
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/cvs/${encodeURIComponent(cvId)}/parse`, {
+      method: 'POST',
+      body: JSON.stringify({ versionId })
+    });
+    return res.data;
+  }
+
+  public async analyzeGeneralCv(
+    cvId: string,
+    payload: { versionId?: string; forceRefresh?: boolean } = {}
+  ): Promise<{
+    cvId: string;
+    versionId: string;
+    analysisId: string;
+    status: string;
+    cached: boolean;
+    decisionMap: Record<string, RecommendationDecisionState>;
+    structuredDocument?: StructuredCvDocument;
+    analysis: GeneralCvAnalysisResult;
+  }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/cvs/${encodeURIComponent(cvId)}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async getGeneralCvAnalysis(cvId: string, versionId = 'v0001'): Promise<{
+    analysisId: string;
+    versionId: string;
+    decisionMap: Record<string, RecommendationDecisionState>;
+    analysis: GeneralCvAnalysisResult | null;
+  }> {
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/analysis?versionId=${encodeURIComponent(versionId)}`
+    );
+    return res.data;
+  }
+
+  public async actOnRecommendation(
+    cvId: string,
+    recId: string,
+    payload: {
+      sessionType: 'GENERAL_ANALYSIS' | 'JOB_OPTIMIZATION';
+      versionId?: string;
+      jobId?: string;
+      optId?: string;
+      action: 'ACCEPT' | 'REJECT' | 'MANUAL_EDIT' | 'REQUEST_REWRITE';
+      editedContent?: string;
+      candidateFactConfirmed?: boolean;
+      rewriteInstruction?: string;
+    }
+  ): Promise<{
+    recommendation?: RecommendationItem;
+    decision: RecommendationDecisionState;
+    remainingRewrites?: number;
+  }> {
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/recommendations/${encodeURIComponent(recId)}/action`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }
+    );
+    return res.data;
+  }
+
+  public async getCvDraft(cvId: string, contextKey = 'general'): Promise<{
+    draftDocument?: StructuredCvDocument;
+    baseVersionId?: string;
+    updatedAt?: string;
+  } | null> {
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/drafts?contextKey=${encodeURIComponent(contextKey)}`
+    );
+    return res.data;
+  }
+
+  public async saveCvDraft(
+    cvId: string,
+    payload: { contextKey: string; baseVersionId: string; structuredDocument: StructuredCvDocument }
+  ): Promise<any> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/cvs/${encodeURIComponent(cvId)}/drafts`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+    return res.data;
+  }
+
+  public async getCvVersions(
+    cvId: string,
+    previewVersionId?: string
+  ): Promise<{
+    cv: CvVaultItem;
+    versions: CvVersionItem[];
+    preview: {
+      versionId: string;
+      downloadUrl: string | null;
+      structuredDocument: StructuredCvDocument | null;
+    } | null;
+  }> {
+    const qs = previewVersionId ? `?previewVersionId=${encodeURIComponent(previewVersionId)}` : '';
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/versions${qs}`
+    );
+    return res.data;
+  }
+
+  public async saveCvVersion(
+    cvId: string,
+    payload: {
+      baseVersionId: string;
+      versionType: Extract<CvVersionType, 'GENERAL_IMPROVED' | 'JOB_OPTIMIZED'>;
+      targetJobId?: string;
+      targetJobTitle?: string;
+      sourceSessionId?: string;
+      expectedLatestVersion: number;
+      changeSummary: string;
+      structuredDocument: StructuredCvDocument;
+    }
+  ): Promise<CvVersionItem> {
+    const res = await this.request<ApiResponse<CvVersionItem>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/versions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }
+    );
+    return res.data;
+  }
+
+  public async compareCvVersions(
+    cvId: string,
+    fromVersionId: string,
+    toVersionId: string
+  ): Promise<CvVersionComparison> {
+    const res = await this.request<ApiResponse<CvVersionComparison>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/versions/compare?from=${encodeURIComponent(fromVersionId)}&to=${encodeURIComponent(toVersionId)}`
+    );
+    return res.data;
+  }
+
+  public async restoreCvVersion(cvId: string, versionId: string): Promise<CvVersionItem> {
+    const res = await this.request<ApiResponse<CvVersionItem>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/versions/${encodeURIComponent(versionId)}/restore`,
+      { method: 'POST' }
+    );
+    return res.data;
+  }
+
+  public async getJobCvMatch(
+    jobId: string,
+    params?: { cvId?: string; versionId?: string }
+  ): Promise<{
+    match: {
+      matchId: string;
+      cvId: string;
+      versionId: string;
+      evaluatedAt: string;
+      matchResult: CandidateJobMatchResult | null;
+    } | null;
+    isStale: boolean;
+    optimizedVersions: CvVersionItem[];
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.cvId) qs.set('cvId', params.cvId);
+    if (params?.versionId) qs.set('versionId', params.versionId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/cv-match${suffix}`
+    );
+    return res.data;
+  }
+
+  public async matchCvWithJob(
+    jobId: string,
+    payload: { cvId: string; versionId?: string; forceRefresh?: boolean }
+  ): Promise<{
+    matchId: string;
+    cvId: string;
+    versionId: string;
+    jobId: string;
+    status: string;
+    cached: boolean;
+    isStale: boolean;
+    matchResult: CandidateJobMatchResult;
+  }> {
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/cv-match`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }
+    );
+    return res.data;
+  }
+
+  public async optimizeCvForJob(
+    jobId: string,
+    payload: { cvId: string; versionId?: string }
+  ): Promise<{
+    optId: string;
+    cvId: string;
+    versionId: string;
+    jobId: string;
+    targetJobTitle: string;
+    status: string;
+    decisionMap: Record<string, RecommendationDecisionState>;
+    structuredDocument: StructuredCvDocument;
+    optimization: JobSpecificOptimizationResult;
+  }> {
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/cv-optimize`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }
+    );
     return res.data;
   }
 

@@ -155,24 +155,21 @@ export function validateOtp(otp: string): string | null {
 }
 
 /**
- * 8. Xác thực File CV nộp hồ sơ
+ * 8. Xác thực File CV nộp hồ sơ (BR-DOC-01 / BR-CV-01: chỉ PDF, tối đa 5MB)
  */
 export function validateCvFile(file: File | null): string | null {
   if (!file) {
-    return 'Vui lòng tải lên file CV của bạn.';
+    return 'Vui lòng tải lên tệp CV của bạn.';
   }
 
   const maxSizeBytes = 5 * 1024 * 1024; // 5MB
-  if (file.size > maxSizeBytes) {
-    return 'Dung lượng file vượt quá giới hạn 5MB. Vui lòng nén file hoặc chọn file nhỏ hơn.';
+  if (file.size <= 0 || file.size > maxSizeBytes) {
+    return 'Dung lượng tệp vượt quá giới hạn 5MB. Vui lòng nén tệp hoặc chọn tệp nhỏ hơn.';
   }
 
-  const allowedExtensions = ['.pdf', '.doc', '.docx'];
   const fileName = file.name.toLowerCase();
-  const hasValidExt = allowedExtensions.some((ext) => fileName.endsWith(ext));
-
-  if (!hasValidExt) {
-    return 'Định dạng file không hỗ trợ. Hệ thống chỉ chấp nhận file PDF (.pdf) hoặc Word (.doc, .docx).';
+  if (!fileName.endsWith('.pdf')) {
+    return 'Định dạng tệp không hỗ trợ. Hệ thống chỉ chấp nhận tệp PDF (.pdf).';
   }
 
   return null;

@@ -39,7 +39,13 @@ export async function handlePrivacy(
       const user = requireAuth(event);
       assertRole(user, ['candidate', 'admin']);
 
-      const [userRes, consentRes, dsrRes] = await Promise.all([
+      const [userProfileRes, userLegacyRes, consentRes, dsrRes] = await Promise.all([
+        ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `USER#${user.userId}`, SK: 'PROFILE' }
+          })
+        ),
         ddb.send(
           new GetCommand({
             TableName: tableName,
@@ -70,7 +76,7 @@ export async function handlePrivacy(
         )
       ]);
 
-      const profile = (userRes.Item || {}) as Record<string, unknown>;
+      const profile = ((userProfileRes.Item || userLegacyRes.Item || {}) as Record<string, unknown>);
       return successResponse({
         consents: {
           talentPool: profile.consentTalentPool !== false,
@@ -131,7 +137,7 @@ export async function handlePrivacy(
         ddb.send(
           new UpdateCommand({
             TableName: tableName,
-            Key: { PK: `USER#${user.userId}`, SK: 'METADATA' },
+            Key: { PK: `USER#${user.userId}`, SK: 'PROFILE' },
             UpdateExpression: `SET ${attrName} = :val, updatedAt = :now`,
             ExpressionAttributeValues: {
               ':val': granted,
@@ -192,7 +198,13 @@ export async function handlePrivacy(
       const user = requireAuth(event);
       assertRole(user, ['candidate', 'admin']);
 
-      const [userRes, cvsRes, consentsRes, appsRes] = await Promise.all([
+      const [userProfileRes, userLegacyRes, cvsRes, consentsRes, appsRes] = await Promise.all([
+        ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `USER#${user.userId}`, SK: 'PROFILE' }
+          })
+        ),
         ddb.send(
           new GetCommand({
             TableName: tableName,
@@ -225,7 +237,7 @@ export async function handlePrivacy(
         )
       ]);
 
-      const profile = (userRes.Item || {}) as Record<string, unknown>;
+      const profile = ((userProfileRes.Item || userLegacyRes.Item || {}) as Record<string, unknown>);
       const applications = ((appsRes.Items as Array<Record<string, unknown>>) || []).map((a) => ({
         applicationId: a.applicationId,
         jobId: a.jobId,

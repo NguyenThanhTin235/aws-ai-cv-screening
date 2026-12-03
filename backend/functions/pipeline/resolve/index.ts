@@ -208,7 +208,7 @@ export async function resolveAndLock(rawEvent: unknown, deps: ResolveDeps = {}):
     throw new InvalidPdfError(`Cannot parse documentId from key: ${objectKey}`);
   }
 
-  // Lookup DOC#<documentId> pointer created atomically by POST /applications
+  // Lookup DOC#<documentId> pointer created atomically by POST /applications or POST /users/me/cvs
   const docPtrRes = await ddb.send(
     new GetCommand({
       TableName: tableName,
@@ -216,7 +216,35 @@ export async function resolveAndLock(rawEvent: unknown, deps: ResolveDeps = {}):
     })
   );
   const docPtr = docPtrRes.Item as Record<string, unknown> | undefined;
-  if (!docPtr || !docPtr.applicationId) {
+  if (!docPtr) {
+    throw new ApplicationNotReadyError(`DOC#${documentId} pointer not found yet`);
+  }
+
+  // Branch 2a: Candidate CV Vault upload verified by GuardDuty
+  if (docPtr.targetType === 'VAULT_CV' && docPtr.userId && docPtr.cvId) {
+    await checkPdfMagicBytes(s3, bucketName, objectKey, versionId);
+    await ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `USER#${String(docPtr.userId)}`, SK: `CV#${String(docPtr.cvId)}` },
+        UpdateExpression: 'SET parseStatus = :cleanTagged, updatedAt = :now',
+        ExpressionAttributeValues: {
+          ':cleanTagged': 'CLEAN_VERIFIED',
+          ':now': new Date().toISOString()
+        }
+      })
+    );
+    return {
+      skip: true,
+      reason: 'VAULT_CV_VERIFIED',
+      mode: 'INITIAL',
+      documentId,
+      versionId,
+      pollCount: 0
+    };
+  }
+
+  if (!docPtr.applicationId) {
     throw new ApplicationNotReadyError(`DOC#${documentId} pointer not found yet`);
   }
 

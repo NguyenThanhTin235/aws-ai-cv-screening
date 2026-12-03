@@ -10,8 +10,12 @@ import type { AIEvaluation, AiStatus } from '../types';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import { AppDialogModal } from '../components/common/AppDialogModal';
 import { PrivacyDsrTab } from './candidate/PrivacyDsrTab';
+import { CvImprovementWorkspace } from '../components/cv-assistant/CvImprovementWorkspace';
+import { CvVersionHistoryModal } from '../components/cv-assistant/CvVersionHistoryModal';
 import { formatMatchLevel } from '../utils/viLabels';
+import { validateCvFile } from '../utils/validators';
 import '../styles/candidate-dashboard.css';
+import '../styles/cv-assistant.css';
 
 type ActiveTab =
   | 'saved-jobs'
@@ -136,6 +140,10 @@ interface StoredResume {
   fileSize: string;
   uploadedAt: string;
   isPrimary: boolean;
+  parseStatus?: string;
+  latestVersionId?: string;
+  latestVersionNumber?: number;
+  versionCount?: number;
 }
 
 interface JobPreferences {
@@ -437,9 +445,13 @@ export const CandidateDashboard: React.FC = () => {
         const mapped: StoredResume[] = items.map((cv: any) => ({
           id: cv.cvId || cv.id || `cv_${Date.now()}`,
           fileName: cv.fileName || 'CV.pdf',
-          fileSize: typeof cv.fileSize === 'number' ? `${(cv.fileSize / (1024 * 1024)).toFixed(1)} MB` : String(cv.fileSize || '1.0 MB'),
+          fileSize: typeof cv.fileSize === 'number' ? `${(cv.fileSize / (1024 * 1024)).toFixed(2)} MB` : String(cv.fileSize || '1.0 MB'),
           uploadedAt: cv.uploadedAt ? new Date(cv.uploadedAt).toLocaleDateString('vi-VN') : new Date().toLocaleDateString('vi-VN'),
-          isPrimary: Boolean(cv.isDefault)
+          isPrimary: Boolean(cv.isDefault),
+          parseStatus: cv.parseStatus || 'READY',
+          latestVersionId: cv.latestVersionId || 'v0001',
+          latestVersionNumber: cv.latestVersionNumber || 1,
+          versionCount: cv.versionCount || 1
         }));
         setResumes(mapped);
         localStorage.setItem('candidate_resumes', JSON.stringify(mapped));
@@ -483,46 +495,106 @@ export const CandidateDashboard: React.FC = () => {
     return [];
   });
 
+  const [cvUploadProgress, setCvUploadProgress] = useState<number | null>(null);
+  const [improveModalCv, setImproveModalCv] = useState<StoredResume | null>(null);
+  const [historyModalCv, setHistoryModalCv] = useState<StoredResume | null>(null);
+
+  const reloadVaultResumes = async () => {
+    try {
+      const items = await api.getMyCvs();
+      if (Array.isArray(items)) {
+        const mapped: StoredResume[] = items.map((cv: any) => ({
+          id: cv.cvId || cv.id,
+          fileName: cv.fileName || 'CV.pdf',
+          fileSize: typeof cv.fileSize === 'number' ? `${(cv.fileSize / (1024 * 1024)).toFixed(2)} MB` : String(cv.fileSize || '1.0 MB'),
+          uploadedAt: cv.uploadedAt ? new Date(cv.uploadedAt).toLocaleDateString('vi-VN') : new Date().toLocaleDateString('vi-VN'),
+          isPrimary: Boolean(cv.isDefault),
+          parseStatus: cv.parseStatus || 'READY',
+          latestVersionId: cv.latestVersionId || 'v0001',
+          latestVersionNumber: cv.latestVersionNumber || 1,
+          versionCount: cv.versionCount || 1
+        }));
+        setResumes(mapped);
+        localStorage.setItem('candidate_resumes', JSON.stringify(mapped));
+      }
+    } catch {
+      // ignore offline
+    }
+  };
+
   const handleUploadResume = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const file = e.target.files?.[0] || null;
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      triggerAlert('Dung lượng tệp vượt quá giới hạn cho phép (tối đa 5MB).');
+    const validationErr = validateCvFile(file);
+    if (validationErr) {
+      triggerAlert(validationErr);
+      e.target.value = '';
       return;
     }
 
+    setCvUploadProgress(5);
     let savedId = `cv_${Date.now()}`;
+    let parseStatus = 'READY';
     try {
+      const presigned = await api.requestVaultCvUploadUrl({
+        fileName: file.name,
+        fileType: 'PDF',
+        fileSize: file.size
+      });
+      await api.uploadFileToS3WithProgress(presigned.uploadUrl, file, (pct) => {
+        setCvUploadProgress(pct);
+      });
       const saved = await api.saveCvToVault({
         fileName: file.name,
         fileSize: file.size,
-        s3Key: `vault/${savedId}/${file.name}`,
+        s3Key: presigned.s3Key,
+        documentId: presigned.documentId,
         isDefault: resumes.length === 0
       });
       if (saved?.cvId) savedId = saved.cvId;
-    } catch {
-      // Fallback to local storage if offline
+      parseStatus = saved?.parseStatus || 'UPLOADED';
+      api.parseVaultCv(savedId, 'v0001').then(() => reloadVaultResumes()).catch(() => {});
+    } catch (err: any) {
+      if (err?.message && (err.message.includes('409') || err.message.includes('giới hạn'))) {
+        triggerAlert(err.message);
+        setCvUploadProgress(null);
+        e.target.value = '';
+        return;
+      }
+      // Fallback for offline preview
+    } finally {
+      setCvUploadProgress(null);
+      e.target.value = '';
     }
 
     const newResume: StoredResume = {
       id: savedId,
       fileName: file.name,
-      fileSize: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
+      fileSize: `${(file.size / (1024 * 1024)).toFixed(2)} MB`,
       uploadedAt: new Date().toLocaleDateString('vi-VN'),
-      isPrimary: resumes.length === 0
+      isPrimary: resumes.length === 0,
+      parseStatus,
+      latestVersionId: 'v0001',
+      latestVersionNumber: 1,
+      versionCount: 1
     };
 
     const updated = [newResume, ...resumes];
     setResumes(updated);
     localStorage.setItem('candidate_resumes', JSON.stringify(updated));
-    triggerAlert('Tải lên CV mới thành công. Hồ sơ đã được lưu vào Kho CV.');
+    triggerAlert('Tải lên CV PDF thành công. Hồ sơ đã được quét và lưu vào Kho CV.');
   };
 
-  const handleSetPrimaryResume = (id: string) => {
+  const handleSetPrimaryResume = async (id: string) => {
     const updated = resumes.map((r) => ({ ...r, isPrimary: r.id === id }));
     setResumes(updated);
     localStorage.setItem('candidate_resumes', JSON.stringify(updated));
+    try {
+      await api.setDefaultVaultCv(id);
+    } catch {
+      // ignore offline
+    }
     triggerAlert('Đã cập nhật CV mặc định để nộp hồ sơ');
   };
 
@@ -1680,17 +1752,23 @@ export const CandidateDashboard: React.FC = () => {
               <div className="cd-upload-box">
                 <div className="cd-upload-title">Tải lên tệp CV mới</div>
                 <div className="cd-upload-note">
-                  Hỗ trợ định dạng PDF, DOCX (tối đa 5MB). Bảo vệ bởi AWS GuardDuty Malware Protection &amp; KMS Envelope Encryption.
+                  Hỗ trợ định dạng PDF (tối đa 5MB). Bảo vệ bởi AWS GuardDuty Malware Protection và KMS Envelope Encryption.
                 </div>
                 <label className="cd-btn-primary" style={{ cursor: 'pointer' }}>
-                  <span>Chọn tệp CV từ máy tính</span>
+                  <span>{cvUploadProgress !== null ? `Đang tải lên (${cvUploadProgress}%)` : 'Chọn tệp CV PDF từ máy tính'}</span>
                   <input
                     type="file"
-                    accept=".pdf,.doc,.docx"
+                    accept=".pdf"
                     className="cd-file-input"
+                    disabled={cvUploadProgress !== null}
                     onChange={handleUploadResume}
                   />
                 </label>
+                {cvUploadProgress !== null && (
+                  <div className="cva-progress-track" style={{ maxWidth: '340px', margin: '10px auto 0' }}>
+                    <div className="cva-progress-fill" style={{ width: `${cvUploadProgress}%` }} />
+                  </div>
+                )}
               </div>
 
               {/* Resumes List */}
@@ -1704,14 +1782,36 @@ export const CandidateDashboard: React.FC = () => {
                       </div>
                       <div className="cd-resume-meta">
                         <span>Dung lượng: {cv.fileSize}</span>
-                        <span>•</span>
+                        <span>|</span>
                         <span>Ngày tải lên: {cv.uploadedAt}</span>
-                        <span>•</span>
-                        <span style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Đã kiểm tra an toàn</span>
+                        <span>|</span>
+                        <span>Phiên bản: {cv.versionCount || 1} ({cv.latestVersionId || 'v0001'})</span>
+                        <span>|</span>
+                        <span style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+                          {cv.parseStatus === 'QUARANTINED'
+                            ? 'Bị cách ly bảo mật'
+                            : cv.parseStatus === 'FAILED'
+                            ? 'Lỗi trích xuất'
+                            : 'Sẵn sàng cho AI'}
+                        </span>
                       </div>
                     </div>
 
                     <div className="cd-saved-actions">
+                      <button
+                        type="button"
+                        className="cd-btn-primary"
+                        onClick={() => setImproveModalCv(cv)}
+                      >
+                        Phân tích và cải thiện CV
+                      </button>
+                      <button
+                        type="button"
+                        className="cd-btn-secondary"
+                        onClick={() => setHistoryModalCv(cv)}
+                      >
+                        Lịch sử phiên bản
+                      </button>
                       {!cv.isPrimary && (
                         <button
                           type="button"
@@ -1721,13 +1821,6 @@ export const CandidateDashboard: React.FC = () => {
                           Đặt làm mặc định
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="cd-btn-secondary"
-                        onClick={() => triggerAlert(`Hồ sơ ${cv.fileName} đã được lưu trong Kho CV cá nhân.`)}
-                      >
-                        Kiểm tra trạng thái
-                      </button>
                       <button
                         type="button"
                         className="cd-btn-danger-outline"
@@ -1764,6 +1857,31 @@ export const CandidateDashboard: React.FC = () => {
         onConfirm={handleConfirmDialog}
         onCancel={() => setPendingDialog(null)}
       />
+
+      {improveModalCv && (
+        <CvImprovementWorkspace
+          mode="GENERAL"
+          cvId={improveModalCv.id}
+          baseVersionId={improveModalCv.latestVersionId || 'v0001'}
+          latestVersionNumber={improveModalCv.latestVersionNumber || 1}
+          cvTitle={improveModalCv.fileName}
+          onClose={() => setImproveModalCv(null)}
+          onVersionSaved={() => {
+            reloadVaultResumes();
+          }}
+        />
+      )}
+
+      {historyModalCv && (
+        <CvVersionHistoryModal
+          cvId={historyModalCv.id}
+          cvTitle={historyModalCv.fileName}
+          onClose={() => setHistoryModalCv(null)}
+          onVersionRestored={() => {
+            reloadVaultResumes();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -4,7 +4,11 @@ import { getJobById, ALL_JOBS, DetailedJob } from '../data/jobsData';
 import { useAuth } from '../context/AuthContext';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import { AppDialogModal } from '../components/common/AppDialogModal';
+import { JobAiMatchDrawer } from '../components/cv-assistant/JobAiMatchDrawer';
+import { CvImprovementWorkspace } from '../components/cv-assistant/CvImprovementWorkspace';
+import type { CvVaultItem, CvVersionItem } from '../types';
 import '../styles/job-detail.css';
+import '../styles/cv-assistant.css';
 import {
   MapPinIcon,
   DollarSignIcon,
@@ -132,9 +136,23 @@ export const JobDetail: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [consentAi, setConsentAi] = useState(true);
   const [consentTalentPool, setConsentTalentPool] = useState(true);
-  const [cvOption, setCvOption] = useState<'profile' | 'upload'>('upload');
+  const [cvOption, setCvOption] = useState<'vault' | 'upload'>('vault');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [cvError, setCvError] = useState<string | null>(null);
+
+  // AI CV Matching, Job-Specific Optimization & Vault Selection State
+  const [isMatchDrawerOpen, setIsMatchDrawerOpen] = useState(false);
+  const [optimizeSession, setOptimizeSession] = useState<{
+    cv: CvVaultItem;
+    baseVersionId: string;
+  } | null>(null);
+  const [vaultCvs, setVaultCvs] = useState<CvVaultItem[]>([]);
+  const [selectedVaultCvId, setSelectedVaultCvId] = useState<string>('');
+  const [vaultVersions, setVaultVersions] = useState<CvVersionItem[]>([]);
+  const [selectedVaultVersionId, setSelectedVaultVersionId] = useState<string>('v0001');
+  const [optimizedForThisJob, setOptimizedForThisJob] = useState<CvVersionItem[]>([]);
+  const [applyPreviewUrl, setApplyPreviewUrl] = useState<string | null>(null);
+  const [loadingApplyPreview, setLoadingApplyPreview] = useState(false);
 
   // Check if current user has already applied for this job
   const [isApplied, setIsApplied] = useState<boolean>(() => {
@@ -203,7 +221,55 @@ export const JobDetail: React.FC = () => {
         }
       })
       .catch(() => {});
+
+    if (job?.id) {
+      api.getMyCvs()
+        .then((items) => {
+          if (!Array.isArray(items) || items.length === 0) {
+            setVaultCvs([]);
+            setCvOption('upload');
+            return;
+          }
+          const typed: CvVaultItem[] = items.map((c: any) => ({
+            cvId: c.cvId || c.id,
+            fileName: c.fileName || 'CV.pdf',
+            fileSize: c.fileSize || 0,
+            isDefault: Boolean(c.isDefault),
+            parseStatus: c.parseStatus || 'READY',
+            latestVersionId: c.latestVersionId || 'v0001',
+            latestVersionNumber: c.latestVersionNumber || 1,
+            uploadedAt: c.uploadedAt || ''
+          }));
+          setVaultCvs(typed);
+          setCvOption('vault');
+          const def = typed.find((c) => c.isDefault) || typed[0];
+          setSelectedVaultCvId((prev) => prev || def.cvId);
+          setSelectedVaultVersionId((prev) => prev || def.latestVersionId || 'v0001');
+        })
+        .catch(() => {});
+
+      api.getJobCvMatch(job.id)
+        .then((res) => {
+          if (Array.isArray(res?.optimizedVersions) && res.optimizedVersions.length > 0) {
+            setOptimizedForThisJob(res.optimizedVersions);
+            const best = res.optimizedVersions[0];
+            setSelectedVaultCvId(best.cvId);
+            setSelectedVaultVersionId(best.versionId);
+          }
+        })
+        .catch(() => {});
+    }
   }, [job, isAuthenticated, role]);
+
+  useEffect(() => {
+    if (!selectedVaultCvId || !isApplyModalOpen) return;
+    api
+      .getCvVersions(selectedVaultCvId)
+      .then((res) => {
+        setVaultVersions(res.versions || []);
+      })
+      .catch(() => setVaultVersions([]));
+  }, [selectedVaultCvId, isApplyModalOpen]);
 
   if (loadingJob) {
     return (
@@ -249,6 +315,20 @@ export const JobDetail: React.FC = () => {
     (j) => j.id !== job.id && (j.level === job.level || j.location.includes(job.location.split(',')[0]))
   ).slice(0, 3);
 
+  const handleAiMatchClick = () => {
+    if (!isAuthenticated) {
+      navigate('/login');
+      return;
+    }
+    if (role !== 'candidate') {
+      setRoleAlertMessage(
+        `Tài khoản của bạn hiện có vai trò ${role}. Vui lòng đăng nhập với tài khoản Ứng viên để sử dụng tính năng Khớp CV bằng AI.`
+      );
+      return;
+    }
+    setIsMatchDrawerOpen(true);
+  };
+
   const handleApplyClick = () => {
     if (!isAuthenticated) {
       navigate('/login');
@@ -260,7 +340,21 @@ export const JobDetail: React.FC = () => {
       );
       return;
     }
+    setApplyPreviewUrl(null);
     setIsApplyModalOpen(true);
+  };
+
+  const handleLoadApplyPreview = async () => {
+    if (!selectedVaultCvId || !selectedVaultVersionId) return;
+    setLoadingApplyPreview(true);
+    try {
+      const res = await api.getCvVersions(selectedVaultCvId, selectedVaultVersionId);
+      setApplyPreviewUrl(res.preview?.downloadUrl || null);
+    } catch {
+      setApplyPreviewUrl(null);
+    } finally {
+      setLoadingApplyPreview(false);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -286,18 +380,25 @@ export const JobDetail: React.FC = () => {
       return;
     }
 
-    if (!uploadedFile) {
-      setCvError('Vui lòng tải lên tệp CV định dạng PDF (tối đa 5MB) để hệ thống AI có thể xử lý.');
-      return;
-    }
-    const err = validateCvFile(uploadedFile);
-    if (err) {
-      setCvError(err);
-      return;
-    }
-    if (!uploadedFile.name.toLowerCase().endsWith('.pdf')) {
-      setCvError('Theo quy định BR-DOC-01, hệ thống chỉ chấp nhận tệp định dạng PDF (.pdf).');
-      return;
+    if (cvOption === 'upload') {
+      if (!uploadedFile) {
+        setCvError('Vui lòng tải lên tệp CV định dạng PDF (tối đa 5MB) để hệ thống AI có thể xử lý.');
+        return;
+      }
+      const err = validateCvFile(uploadedFile);
+      if (err) {
+        setCvError(err);
+        return;
+      }
+      if (!uploadedFile.name.toLowerCase().endsWith('.pdf')) {
+        setCvError('Theo quy định BR-DOC-01, hệ thống chỉ chấp nhận tệp định dạng PDF (.pdf).');
+        return;
+      }
+    } else {
+      if (!selectedVaultCvId || !selectedVaultVersionId) {
+        setCvError('Vui lòng chọn một phiên bản CV trong Kho CV hoặc tải lên tệp CV mới.');
+        return;
+      }
     }
 
     // Anti-duplicate check before submission (Client & Offline Guard)
@@ -320,30 +421,54 @@ export const JobDetail: React.FC = () => {
     const formattedDate = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
 
     try {
-      // Step 2: Request Presigned PUT URL and upload PDF directly to S3 Quarantine
-      const presigned = await api.requestUploadUrl({
-        jobId: job.id,
-        fileName: uploadedFile.name,
-        fileType: 'PDF',
-        fileSize: uploadedFile.size
-      });
-      await api.uploadFileToS3(presigned.uploadUrl, uploadedFile);
+      let createdApp: any;
+      let submittedCvName = uploadedFile?.name || 'CV_Ung_Tuyen.pdf';
 
-      // Step 3: Submit application metadata
-      const createdApp = await api.submitApplication({
-        jobId: job.id,
-        documentId: presigned.documentId,
-        s3Key: presigned.s3Key,
-        candidateName: user?.fullName,
-        candidateEmail: user?.email,
-        candidatePhone: user?.phone,
-        consentAi: true,
-        consentTalentPool,
-        cvName: uploadedFile.name,
-        status: 'Tiếp nhận',
-        statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
-        statusDate: formattedDate
-      });
+      if (cvOption === 'vault') {
+        const chosenCv = vaultCvs.find((c) => c.cvId === selectedVaultCvId);
+        submittedCvName = `${chosenCv?.fileName?.replace(/\.pdf$/i, '') || 'CV'}_${selectedVaultVersionId}.pdf`;
+        createdApp = await api.submitApplication({
+          jobId: job.id,
+          cvSource: 'VAULT_VERSION',
+          cvId: selectedVaultCvId,
+          versionId: selectedVaultVersionId,
+          candidateName: user?.fullName,
+          candidateEmail: user?.email,
+          candidatePhone: user?.phone,
+          consentAi: true,
+          consentTalentPool,
+          cvName: submittedCvName,
+          status: 'Tiếp nhận',
+          statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
+          statusDate: formattedDate
+        });
+      } else if (uploadedFile) {
+        // Step 2: Request Presigned PUT URL and upload PDF directly to S3 Quarantine
+        const presigned = await api.requestUploadUrl({
+          jobId: job.id,
+          fileName: uploadedFile.name,
+          fileType: 'PDF',
+          fileSize: uploadedFile.size
+        });
+        await api.uploadFileToS3(presigned.uploadUrl, uploadedFile);
+
+        // Step 3: Submit application metadata
+        createdApp = await api.submitApplication({
+          jobId: job.id,
+          cvSource: 'DIRECT_UPLOAD',
+          documentId: presigned.documentId,
+          s3Key: presigned.s3Key,
+          candidateName: user?.fullName,
+          candidateEmail: user?.email,
+          candidatePhone: user?.phone,
+          consentAi: true,
+          consentTalentPool,
+          cvName: uploadedFile.name,
+          status: 'Tiếp nhận',
+          statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
+          statusDate: formattedDate
+        });
+      }
 
       const appId = createdApp?.applicationId || `app_${Date.now()}`;
 
@@ -358,7 +483,7 @@ export const JobDetail: React.FC = () => {
         status: 'Tiếp nhận',
         statusMessage: 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng',
         statusDate: formattedDate,
-        cvName: uploadedFile.name,
+        cvName: submittedCvName,
         score: 0,
         matchLevel: 'PENDING',
         aiStatus: 'PENDING',
@@ -488,6 +613,13 @@ export const JobDetail: React.FC = () => {
                   Ứng tuyển ngay
                 </button>
               )}
+              <button
+                type="button"
+                className="cva-btn-accent-outline"
+                onClick={handleAiMatchClick}
+              >
+                Khớp CV bằng AI
+              </button>
               <button
                 type="button"
                 className={`jd-btn-bookmark ${isAuthenticated && role === 'candidate' && isBookmarked ? 'active' : ''}`}
@@ -765,27 +897,31 @@ export const JobDetail: React.FC = () => {
                         gap: '10px',
                         padding: '10px 12px',
                         borderRadius: '6px',
-                        border: cvOption === 'profile' ? '1.5px solid var(--color-primary)' : '1px solid #e5e7eb',
-                        backgroundColor: cvOption === 'profile' ? 'var(--color-primary-light)' : '#ffffff',
-                        cursor: 'pointer'
+                        border: cvOption === 'vault' ? '1.5px solid var(--color-primary)' : '1px solid #e5e7eb',
+                        backgroundColor: cvOption === 'vault' ? 'var(--color-primary-light)' : '#ffffff',
+                        cursor: vaultCvs.length > 0 ? 'pointer' : 'not-allowed',
+                        opacity: vaultCvs.length > 0 ? 1 : 0.6
                       }}
                     >
                       <input
                         type="radio"
                         name="cvOption"
-                        checked={cvOption === 'profile'}
+                        disabled={vaultCvs.length === 0}
+                        checked={cvOption === 'vault'}
                         onChange={() => {
-                          setCvOption('profile');
+                          setCvOption('vault');
                           setCvError(null);
                         }}
                         style={{ accentColor: 'var(--color-primary)' }}
                       />
-                      <div>
+                      <div style={{ flex: 1 }}>
                         <div style={{ fontSize: '13px', fontWeight: '600', color: '#111827' }}>
-                          Sử dụng CV mặc định trong hồ sơ
+                          Chọn từ Kho CV của tôi (bao gồm bản gốc và bản đã tối ưu)
                         </div>
                         <div style={{ fontSize: '12px', color: '#6b7280' }}>
-                          {user?.fullName?.replace(/\s+/g, '_')}_CV.pdf (Đã đồng bộ AWS S3)
+                          {vaultCvs.length > 0
+                            ? `${vaultCvs.length} hồ sơ CV khả dụng trong Kho cá nhân`
+                            : 'Bạn chưa có CV nào trong Kho cá nhân'}
                         </div>
                       </div>
                     </label>
@@ -806,7 +942,10 @@ export const JobDetail: React.FC = () => {
                         type="radio"
                         name="cvOption"
                         checked={cvOption === 'upload'}
-                        onChange={() => setCvOption('upload')}
+                        onChange={() => {
+                          setCvOption('upload');
+                          setCvError(null);
+                        }}
                         style={{ accentColor: 'var(--color-primary)' }}
                       />
                       <div>
@@ -820,6 +959,80 @@ export const JobDetail: React.FC = () => {
                     </label>
                   </div>
                 </div>
+
+                {/* Vault CV & Version Picker */}
+                {cvOption === 'vault' && vaultCvs.length > 0 && (
+                  <div style={{ marginBottom: '16px', padding: '12px', border: '1px solid #e5e7eb', borderRadius: '6px', background: '#f8fafc' }}>
+                    {optimizedForThisJob.length > 0 && (
+                      <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--color-primary)', marginBottom: '8px' }}>
+                        Gợi ý: Bạn có phiên bản đã tối ưu riêng cho vị trí này ({optimizedForThisJob[0].versionId}).
+                      </div>
+                    )}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '8px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                          Hồ sơ CV
+                        </label>
+                        <select
+                          className="cva-input"
+                          value={selectedVaultCvId}
+                          onChange={(e) => {
+                            setSelectedVaultCvId(e.target.value);
+                            setApplyPreviewUrl(null);
+                          }}
+                        >
+                          {vaultCvs.map((c) => (
+                            <option key={c.cvId} value={c.cvId}>
+                              {c.fileName} {c.isDefault ? '(Mặc định)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                          Phiên bản sử dụng
+                        </label>
+                        <select
+                          className="cva-input"
+                          value={selectedVaultVersionId}
+                          onChange={(e) => {
+                            setSelectedVaultVersionId(e.target.value);
+                            setApplyPreviewUrl(null);
+                          }}
+                        >
+                          {vaultVersions.length > 0 ? (
+                            vaultVersions.map((v) => (
+                              <option key={v.versionId} value={v.versionId}>
+                                {v.versionId} - {v.versionType === 'ORIGINAL' ? 'Bản gốc' : v.versionType === 'JOB_OPTIMIZED' ? 'Tối ưu theo Job' : v.versionType === 'GENERAL_IMPROVED' ? 'Cải thiện tổng thể' : 'Bản khôi phục'}
+                                {v.targetJobId === job.id ? ' (Phù hợp vị trí này)' : ''}
+                              </option>
+                            ))
+                          ) : (
+                            <option value={selectedVaultVersionId}>{selectedVaultVersionId}</option>
+                          )}
+                        </select>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="cva-btn-secondary"
+                      disabled={loadingApplyPreview}
+                      onClick={handleLoadApplyPreview}
+                    >
+                      {loadingApplyPreview ? 'Đang tải bản xem trước...' : 'Xem trước tệp PDF sẽ nộp'}
+                    </button>
+                    {applyPreviewUrl && (
+                      <iframe
+                        title="Xem trước CV nộp đơn"
+                        src={applyPreviewUrl}
+                        style={{ width: '100%', height: '240px', marginTop: '10px', border: '1px solid #cbd5e1', borderRadius: '4px' }}
+                      />
+                    )}
+                    {cvError && (
+                      <div style={{ fontSize: '11.5px', color: '#dc2626', marginTop: '6px' }}>{cvError}</div>
+                    )}
+                  </div>
+                )}
 
                 {/* Upload box if upload option selected */}
                 {cvOption === 'upload' && (
@@ -958,12 +1171,55 @@ export const JobDetail: React.FC = () => {
       <AppDialogModal
         isOpen={Boolean(roleAlertMessage)}
         mode="alert"
-        title="Không thể nộp hồ sơ"
+        title="Không thể thực hiện"
         message={roleAlertMessage || ''}
         confirmLabel="Đã hiểu"
         onConfirm={() => setRoleAlertMessage(null)}
         onCancel={() => setRoleAlertMessage(null)}
       />
+
+      <JobAiMatchDrawer
+        jobId={job.id}
+        jobTitle={job.title}
+        isOpen={isMatchDrawerOpen}
+        onClose={() => setIsMatchDrawerOpen(false)}
+        onStartOptimize={(cv, versionId) => {
+          setIsMatchDrawerOpen(false);
+          setOptimizeSession({ cv, baseVersionId: versionId });
+        }}
+        onProceedApply={(cv, versionId) => {
+          setIsMatchDrawerOpen(false);
+          setCvOption('vault');
+          setSelectedVaultCvId(cv.cvId);
+          setSelectedVaultVersionId(versionId);
+          setIsApplyModalOpen(true);
+        }}
+      />
+
+      {optimizeSession && (
+        <CvImprovementWorkspace
+          mode="JOB"
+          cvId={optimizeSession.cv.cvId}
+          baseVersionId={optimizeSession.baseVersionId}
+          latestVersionNumber={optimizeSession.cv.latestVersionNumber || 1}
+          cvTitle={optimizeSession.cv.fileName}
+          jobId={job.id}
+          jobTitle={job.title}
+          onClose={() => setOptimizeSession(null)}
+          onVersionSaved={(newVer) => {
+            setOptimizedForThisJob((prev) => [newVer, ...prev]);
+            setSelectedVaultCvId(newVer.cvId);
+            setSelectedVaultVersionId(newVer.versionId);
+          }}
+          onApplyWithVersion={(newVer) => {
+            setOptimizeSession(null);
+            setCvOption('vault');
+            setSelectedVaultCvId(newVer.cvId);
+            setSelectedVaultVersionId(newVer.versionId);
+            setIsApplyModalOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 };

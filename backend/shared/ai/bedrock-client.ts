@@ -1,4 +1,5 @@
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
+import type { z } from 'zod';
 import {
   AIEvaluationSchema,
   TalentRediscoverySchema,
@@ -73,7 +74,11 @@ export function extractPureJson(raw: string): string {
 }
 
 function getDefaultClient(region?: string): BedrockRuntimeClient {
-  return new BedrockRuntimeClient({ region: region || process.env.AWS_REGION || 'us-east-1' });
+  return new BedrockRuntimeClient({
+    region: region || process.env.AWS_REGION || 'us-east-1',
+    maxAttempts: 4,
+    retryMode: 'adaptive'
+  });
 }
 
 interface ConverseResponseLike {
@@ -243,4 +248,123 @@ export async function rediscoverTalent(params: ScoreCvParams): Promise<Rediscove
     usage,
     latencyMs: Date.now() - startedAt
   };
+}
+
+export interface StructuredBedrockParams<T> {
+  systemPrompt: string;
+  userPrompt: string;
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>;
+  maxTokens: number;
+  temperature?: number;
+  modelId?: string;
+  region?: string;
+  client?: { send: (cmd: ConverseCommand) => Promise<unknown> };
+}
+
+export interface StructuredBedrockOutput<T> {
+  data: T;
+  modelId: string;
+  usage: BedrockUsage;
+  latencyMs: number;
+}
+
+function parseWithZodSchema<T>(
+  rawText: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>
+): { ok: true; data: T } | { ok: false; error: string } {
+  try {
+    const jsonStr = extractPureJson(rawText);
+    const parsedJson = JSON.parse(jsonStr);
+    const validated = schema.safeParse(parsedJson);
+    if (validated.success) {
+      return { ok: true, data: validated.data };
+    }
+    return {
+      ok: false,
+      error: validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' };
+  }
+}
+
+/**
+ * Generic structured JSON invocation on Bedrock Converse API with explicit maxTokens
+ * and a single self-correction retry when Zod validation fails.
+ */
+export async function invokeStructuredBedrock<T>(
+  params: StructuredBedrockParams<T>
+): Promise<StructuredBedrockOutput<T>> {
+  const modelId = params.modelId || DEFAULT_BEDROCK_MODEL_ID;
+  const client = params.client || getDefaultClient(params.region);
+  const temperature = typeof params.temperature === 'number' ? params.temperature : 0.1;
+
+  const startedAt = Date.now();
+  let totalUsage: BedrockUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+
+  const firstResponse = (await client.send(
+    new ConverseCommand({
+      modelId,
+      system: [{ text: params.systemPrompt }],
+      messages: [{ role: 'user', content: [{ text: params.userPrompt }] }],
+      inferenceConfig: {
+        maxTokens: params.maxTokens,
+        temperature
+      }
+    })
+  )) as ConverseResponseLike;
+
+  const first = extractTextAndUsage(firstResponse);
+  totalUsage = addUsage(totalUsage, first.usage);
+
+  const firstParsed = parseWithZodSchema(first.text, params.schema);
+  if (firstParsed.ok) {
+    return {
+      data: firstParsed.data,
+      modelId,
+      usage: totalUsage,
+      latencyMs: Date.now() - startedAt
+    };
+  }
+
+  const retryResponse = (await client.send(
+    new ConverseCommand({
+      modelId,
+      system: [{ text: params.systemPrompt }],
+      messages: [
+        { role: 'user', content: [{ text: params.userPrompt }] },
+        { role: 'assistant', content: [{ text: first.text || '{}' }] },
+        {
+          role: 'user',
+          content: [
+            {
+              text: `Your previous JSON failed schema validation with this error:\n${firstParsed.error}\n\nReturn ONLY a single corrected valid JSON object.`
+            }
+          ]
+        }
+      ],
+      inferenceConfig: {
+        maxTokens: params.maxTokens,
+        temperature
+      }
+    })
+  )) as ConverseResponseLike;
+
+  const second = extractTextAndUsage(retryResponse);
+  totalUsage = addUsage(totalUsage, second.usage);
+
+  const secondParsed = parseWithZodSchema(second.text, params.schema);
+  if (secondParsed.ok) {
+    return {
+      data: secondParsed.data,
+      modelId,
+      usage: totalUsage,
+      latencyMs: Date.now() - startedAt
+    };
+  }
+
+  throw new InvalidAiOutputError(
+    `Bedrock structured response failed Zod validation after retry: ${secondParsed.error}`,
+    second.text
+  );
 }

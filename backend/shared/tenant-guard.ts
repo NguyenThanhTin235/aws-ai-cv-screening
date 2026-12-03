@@ -63,8 +63,13 @@ export function extractUserFromEvent(event: APIGatewayProxyEvent): AuthUser | nu
     };
   }
 
-  // Development / Local Testing fallback support via headers
-  const mockUserId = event.headers?.['x-mock-user-id'] || event.headers?.['X-Mock-User-Id'];
+  // Development / Local Testing fallback support via headers (blocked on deployed AWS Lambda unless explicitly allowed)
+  const canUseMockAuth =
+    (!process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.ALLOW_MOCK_AUTH === 'true') &&
+    process.env.STAGE !== 'prod';
+  const mockUserId = canUseMockAuth
+    ? event.headers?.['x-mock-user-id'] || event.headers?.['X-Mock-User-Id']
+    : undefined;
   if (mockUserId) {
     const mockRole = (event.headers?.['x-mock-role'] || event.headers?.['X-Mock-Role'] || 'candidate') as UserRole;
     const mockCompanyId = event.headers?.['x-mock-company-id'] || event.headers?.['X-Mock-Company-Id'];
@@ -155,4 +160,21 @@ export function assertJobOwnership(user: AuthUser, job: Record<string, unknown>)
 
   // Fallback for legacy jobs created before createdBy was recorded
   assertCompanyAccess(user, String(job.companyId || ''));
+}
+
+/**
+ * Enforce strict candidate ownership on CV / CV Version / Analysis / Optimization resources
+ */
+export function assertCandidateOwnership(user: AuthUser, ownerUserId: string): void {
+  if (user.role === 'admin') {
+    return;
+  }
+
+  if (user.role !== 'candidate' || !user.userId || user.userId !== ownerUserId) {
+    throw new AuthError(
+      'Bạn không có quyền truy cập hồ sơ CV của người dùng khác.',
+      403,
+      'FORBIDDEN'
+    );
+  }
 }

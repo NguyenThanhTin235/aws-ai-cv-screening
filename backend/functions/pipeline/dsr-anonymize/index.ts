@@ -73,8 +73,12 @@ export async function executeDsrAnonymization(
 
   for (const app of apps) {
     const applicationId = String(app.applicationId || '');
+    const snapshot = (app.submittedCvSnapshot || {}) as Record<string, unknown>;
     const s3Keys = [
       typeof app.s3Key === 'string' && app.s3Key ? app.s3Key : '',
+      typeof snapshot.immutablePdfS3Key === 'string' && snapshot.immutablePdfS3Key
+        ? snapshot.immutablePdfS3Key
+        : '',
       applicationId ? `verified/${applicationId}/sanitized.txt` : ''
     ].filter(Boolean);
 
@@ -164,7 +168,7 @@ export async function executeDsrAnonymization(
     )
   );
 
-  // 3. Delete USER# PII records (METADATA, CV#*, ACTIVE_APP#*) while keeping immutable CONSENT# logs
+  // 3. Delete USER# PII records (PROFILE, METADATA, CV#*, CV_MATCH#*, ACTIVE_APP#*, AI_QUOTA#*) and all CV# sub-items + S3 files
   const userItemsRes = await ddb.send(
     new QueryCommand({
       TableName: tableName,
@@ -173,9 +177,64 @@ export async function executeDsrAnonymization(
     })
   );
   const userItems = (userItemsRes.Items as Array<Record<string, unknown>>) || [];
+
+  // Clean up CV#<cvId> child records & S3 objects first
+  const cvItems = userItems.filter((item) => String(item.SK || '').startsWith('CV#'));
+  for (const cvItem of cvItems) {
+    const cvId = String(cvItem.cvId || String(cvItem.SK || '').replace('CV#', ''));
+    if (typeof cvItem.originalS3Key === 'string' && cvItem.originalS3Key && bucketName) {
+      try {
+        await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: cvItem.originalS3Key }));
+        deletedS3Objects += 1;
+      } catch (err) {
+        logWarn('DSR_CV_S3_DELETE_WARN', { requestId, userId, key: cvItem.originalS3Key, error: String(err) });
+      }
+    }
+    if (!cvId) continue;
+    const cvChildrenRes = await ddb.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: 'PK = :cvpk',
+        ExpressionAttributeValues: { ':cvpk': `CV#${cvId}` }
+      })
+    );
+    const cvChildren = (cvChildrenRes.Items as Array<Record<string, unknown>>) || [];
+    for (const child of cvChildren) {
+      const childKeys = [
+        child.pdfS3Key,
+        child.structuredJsonS3Key,
+        child.sanitizedTextS3Key,
+        child.proposalS3Key,
+        child.analysisS3Key
+      ].filter((k): k is string => typeof k === 'string' && k.length > 0);
+      for (const s3Key of childKeys) {
+        if (!bucketName) continue;
+        try {
+          await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: s3Key }));
+          deletedS3Objects += 1;
+        } catch (err) {
+          logWarn('DSR_CV_CHILD_S3_DELETE_WARN', { requestId, userId, key: s3Key, error: String(err) });
+        }
+      }
+      await ddb.send(
+        new DeleteCommand({
+          TableName: tableName,
+          Key: { PK: `CV#${cvId}`, SK: String(child.SK) }
+        })
+      );
+    }
+  }
+
   const toDelete = userItems.filter((item) => {
     const sk = String(item.SK || '');
-    return sk === 'METADATA' || sk.startsWith('CV#') || sk.startsWith('ACTIVE_APP#');
+    return (
+      sk === 'PROFILE' ||
+      sk === 'METADATA' ||
+      sk.startsWith('CV#') ||
+      sk.startsWith('CV_MATCH#') ||
+      sk.startsWith('ACTIVE_APP#') ||
+      sk.startsWith('AI_QUOTA#')
+    );
   });
   await Promise.all(
     toDelete.map((item) =>
