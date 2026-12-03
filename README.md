@@ -2,7 +2,7 @@
 
 Workshop AWS (cá nhân, 2 tháng): nền tảng tuyển dụng serverless, tự động trích xuất nội dung CV (Amazon Textract) và chấm điểm mức độ phù hợp với JD (Amazon Bedrock).
 
-> Trạng thái: **Khởi tạo cấu trúc dự án** — chưa chốt tech stack (IaC, frontend, ngôn ngữ Lambda).
+> Trạng thái: **Đang phát triển** — nền tảng serverless đã có backend, frontend và AWS CDK; các mốc nghiệm thu live gần nhất được ghi trong báo cáo Phase 3 (27/11/2026) và Phase 4 (02/12/2026).
 
 ## Cấu trúc thư mục
 

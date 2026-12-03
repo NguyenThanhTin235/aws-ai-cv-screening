@@ -53,3 +53,11 @@
 1. **AWS SES Sandbox Mode:** Tài khoản hiện ở chế độ SES Sandbox (`us-east-1`), chỉ gửi được email tới các địa chỉ đã verify (`tinthanhn81@gmail.com`, `thanhtin243@gmail.com`, `23110340@student.hcmute.edu.vn`). Hàm `sendTemplatedEmail()` được thiết kế non-blocking: nếu gửi tới email chưa verify, hàm ghi log JSON mức `WARN` (`SES_EMAIL_SKIPPED`) và trả về `{ sent: false }` để không làm gián đoạn luồng Step Functions hay cập nhật trạng thái HR.
 2. **Xác nhận SNS Subscription:** SNS Topic `cv-portal-dev-ops-alerts` đã đăng ký email `tinthanhn81@gmail.com`; cần bấm nút `Confirm subscription` trong hộp thư để nhận email cảnh báo khi Alarm chuyển sang `ALARM`.
 3. **Tra cứu tài khoản Cognito khi thực thi DSR:** Vì người dùng đăng nhập qua Google OAuth hoặc Email có `Username` khác với `sub`, worker `dsr-anonymize` lưu sẵn `cognitoUsername` lúc tạo yêu cầu DSR và có cơ chế fallback tìm theo `Filter: sub = "<userId>"` trước khi gọi `AdminDisableUser`.
+
+---
+
+## 5. Ghi nhận đóng regression local (03/12/2026)
+
+- Sau các thay đổi kiểm thử tại `d330dd8` (Phase 3) và `e9c26ea` (Phase 4), toàn bộ backend local đạt **62/62 test PASS**.
+- Sau hardening hạ tầng tại `d5f1271`, `npm test` của infra (TypeScript build và CDK synth) PASS.
+- Đây là xác nhận kiểm thử local cho các commit nêu trên; **không chạy AWS deployment hoặc live E2E cho diff mới này**. Kết quả live trong báo cáo này vẫn chỉ áp dụng cho đợt nghiệm thu ngày **02/12/2026**.

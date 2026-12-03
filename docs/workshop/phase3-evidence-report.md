@@ -93,3 +93,11 @@ Khi chấm điểm bằng tiếng Việt, văn bản UTF-8 nhiều dấu tiêu t
 5. **Tách biệt đồng thuận `consentTalentPool` và cấu hình `VITE_WS_URL` trên Amplify:**
    - **Hiện tượng:** Nếu form nộp đơn chỉ gửi `consentAi` mà thiếu `consentTalentPool`, nút "Lưu vào Kho tài năng" sẽ bị API chặn theo quy tắc `BR-POOL-02` (`403 FORBIDDEN`). Ngoài ra, hook `useWebSocketNotifications` sẽ ở trạng thái `disabled` trên bản web live nếu chưa khai báo `VITE_WS_URL` trên AWS Amplify Console.
    - **Cách khắc phục:** Bổ sung checkbox độc lập không bắt buộc cho `consentTalentPool` tại `JobDetail.tsx` và cấu hình đủ `VITE_WS_URL` trong Environment Variables của Amplify App.
+
+---
+
+## 5. Ghi nhận đóng regression local (03/12/2026)
+
+- Sau các thay đổi kiểm thử tại `d330dd8` (Phase 3) và `e9c26ea` (Phase 4), toàn bộ backend local đạt **62/62 test PASS**.
+- Sau hardening hạ tầng tại `d5f1271`, `npm test` của infra (TypeScript build và CDK synth) PASS.
+- Đây là xác nhận kiểm thử local cho các commit nêu trên; **không chạy AWS deployment hoặc live E2E cho diff mới này**. Kết quả live trong báo cáo này vẫn chỉ áp dụng cho đợt nghiệm thu ngày **27/11/2026**.
