@@ -119,6 +119,11 @@ test('POST /reviews with manualScores updates NEEDS_MANUAL_REVIEW to COMPLETED a
     txCalls[0].input.TransactItems[2].Update.ExpressionAttributeValues[':gsi1sk'],
     'SCORE#085#app_1'
   );
+  const auditPut = txCalls[0].input.TransactItems[3].Put;
+  assert.equal(auditPut.Item.entityType, 'AUDIT_TRAIL');
+  assert.equal(auditPut.Item.action, 'MANUAL_REVIEW_SCORED');
+  assert.equal(auditPut.Item.actorId, 'usr_rct_1');
+  assert.equal(auditPut.Item.details.totalScore, 85);
 });
 
 test('POST /talent-pool rejects when consentTalentPool is false (BR-POOL-02)', async () => {

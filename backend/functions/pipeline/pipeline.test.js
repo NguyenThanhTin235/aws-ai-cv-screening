@@ -158,6 +158,24 @@ test('resolveAndLock RESCORE reuses sanitized.txt when present, or falls back to
   assert.equal(resFallback.mode, 'INITIAL');
 });
 
+test('collectAndRedact increments pollCount and returns without persisting while Textract is in progress', async () => {
+  let ddbCalls = 0;
+  let s3Calls = 0;
+  const result = await collectAndRedact(
+    { applicationId: 'app_1', jobId: 'j1', candidateId: 'u1', companyId: 'c1', textractJobId: 'tj_1', pollCount: 2 },
+    {
+      textractClient: { async send() { return { JobStatus: 'IN_PROGRESS' }; } },
+      docClient: { async send() { ddbCalls += 1; return {}; } },
+      s3Client: { async send() { s3Calls += 1; return {}; } }
+    }
+  );
+
+  assert.equal(result.textractStatus, 'IN_PROGRESS');
+  assert.equal(result.pollCount, 3);
+  assert.equal(ddbCalls, 0);
+  assert.equal(s3Calls, 0);
+});
+
 test('collectAndRedact throws TextractJobFailedError on FAILED status', async () => {
   const mockTextract = {
     async send() {
@@ -173,6 +191,33 @@ test('collectAndRedact throws TextractJobFailedError on FAILED status', async ()
       ),
     (err) => err instanceof TextractJobFailedError && err.name === 'TextractJobFailedError'
   );
+});
+
+test('persistPipelineResult records manual-review status and reason', async () => {
+  const updates = [];
+  const mockDdb = {
+    async send(cmd) {
+      updates.push(cmd);
+      return {};
+    }
+  };
+
+  const result = await persistPipelineResult(
+    {
+      persistMode: 'MANUAL_REVIEW',
+      applicationId: 'app_1',
+      jobId: 'job_1',
+      manualReviewReason: 'LOW_OCR_CONFIDENCE'
+    },
+    { docClient: mockDdb }
+  );
+
+  assert.equal(result.aiStatus, 'NEEDS_MANUAL_REVIEW');
+  assert.equal(result.manualReviewReason, 'LOW_OCR_CONFIDENCE');
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].input.Key.PK, 'APP#app_1');
+  assert.equal(updates[0].input.ExpressionAttributeValues[':manual'], 'NEEDS_MANUAL_REVIEW');
+  assert.equal(updates[0].input.ExpressionAttributeValues[':reason'], 'LOW_OCR_CONFIDENCE');
 });
 
 test('persistPipelineResult writes EVAL#v001 and GSI1SK on COMPLETED, and skips FAILED with no applicationId', async () => {
