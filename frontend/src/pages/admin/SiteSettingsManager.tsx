@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { DEFAULT_SITE_CONFIG, useSiteConfig } from '../../context/SiteConfigContext';
 import type { SiteMaintenanceConfig, SiteThemeConfig } from '../../types';
+import { AdminPageHeader } from '../../components/admin/AdminPageHeader';
+import { AdminSkeleton } from '../../components/admin/AdminSkeleton';
 
 const COLOR_PRESETS = [
   { name: 'Xanh rừng mặc định', primaryColor: '#095744', accentColor: '#1b6e66', surfaceColor: '#f8fafc' },
@@ -103,7 +105,8 @@ export const SiteSettingsManager: React.FC = () => {
   };
 
   return (
-    <div>
+    <div className="rbac-page">
+      <AdminPageHeader title="Cấu hình website" subtitle="Quản lý giao diện, kiểu chữ và chế độ bảo trì của cổng CloudJob." breadcrumbs={['Quản trị', 'Cấu hình hệ thống', 'Cấu hình website']} />
       {notice && (
         <div className="ad-card" style={{ marginBottom: '16px', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}>
           {notice}
@@ -115,12 +118,12 @@ export const SiteSettingsManager: React.FC = () => {
         </div>
       )}
 
-      {loading && <div className="ad-card">Đang tải cấu hình website...</div>}
+      {loading && <AdminSkeleton variant="dashboard" label="Đang tải cấu hình website" />}
 
       {!loading && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Section 1 & 2: Colors, Font, Size + Live Preview */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))', gap: '20px' }}>
             <div className="ad-card">
               <h2 style={{ margin: '0 0 14px 0', fontSize: '16px', fontWeight: 800 }}>
                 Màu sắc, Font chữ và Cỡ chữ
@@ -153,7 +156,7 @@ export const SiteSettingsManager: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(150px, 100%), 1fr))', gap: '12px', marginBottom: '16px' }}>
                 <div>
                   <label className="ad-form-label">Màu chủ đạo</label>
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -210,7 +213,7 @@ export const SiteSettingsManager: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '18px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '12px', marginBottom: '18px' }}>
                 <div>
                   <label className="ad-form-label">Font chữ toàn trang (Fontsite)</label>
                   <select
@@ -376,7 +379,7 @@ export const SiteSettingsManager: React.FC = () => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '14px' }}>
               <div>
                 <label className="ad-form-label">Tiêu đề thông báo bảo trì</label>
                 <input

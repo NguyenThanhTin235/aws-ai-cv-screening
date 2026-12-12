@@ -11,9 +11,7 @@ import {
   EyeOffIcon,
   AlertCircleIcon,
   ArrowRightIcon,
-  SparklesIcon
 } from '../components/common/Icons';
-import { sendOtpViaSES } from '../services/sesService';
 import {
   validateEmail,
   validatePassword,
@@ -26,7 +24,7 @@ type Step = 'EMAIL' | 'OTP' | 'NEW_PASSWORD' | 'SUCCESS';
 export const ForgotPassword: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { resetPassword, isLoading: authLoading } = useAuth();
+  const { requestPasswordReset, confirmPasswordReset, isLoading: authLoading } = useAuth();
 
   // Current step in the reset wizard
   const [step, setStep] = useState<Step>('EMAIL');
@@ -37,7 +35,6 @@ export const ForgotPassword: React.FC = () => {
 
   // Step 2: OTP State
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [currentOtp, setCurrentOtp] = useState<string>('');
   const [countdown, setCountdown] = useState<number>(60);
   const [isResending, setIsResending] = useState<boolean>(false);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -74,20 +71,6 @@ export const ForgotPassword: React.FC = () => {
     }
   }, [step, countdown]);
 
-  // Helper to send OTP via SES
-  const dispatchSESOtp = async (targetEmail: string, otpCode: string) => {
-    try {
-      const res = await sendOtpViaSES(targetEmail, otpCode);
-      if (res.success) {
-        console.info(`[AWS SES] Đã gửi mã khôi phục mật khẩu đến ${targetEmail}. MessageId:`, res.messageId);
-      } else {
-        console.warn(`[AWS SES Sandbox] Ghi chú gửi email ${targetEmail}:`, res.message);
-      }
-    } catch (err) {
-      console.error('[AWS SES] Lỗi gửi email OTP:', err);
-    }
-  };
-
   // STEP 1: Handle Email Submit
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,20 +84,16 @@ export const ForgotPassword: React.FC = () => {
 
     setErrorMsg('');
     setIsSendingEmail(true);
-
-    // Generate 6-digit OTP code
-    const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-    setCurrentOtp(generatedOtp);
-    sessionStorage.setItem('reset_pwd_otp', generatedOtp);
-    sessionStorage.setItem('reset_pwd_email', cleanEmail);
-
-    // Send via SES in background
-    await dispatchSESOtp(cleanEmail, generatedOtp);
-
-    setIsSendingEmail(false);
-    setCountdown(60);
-    setDigits(['', '', '', '', '', '']);
-    setStep('OTP');
+    try {
+      await requestPasswordReset(cleanEmail);
+      setCountdown(60);
+      setDigits(['', '', '', '', '', '']);
+      setStep('OTP');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi mã đặt lại mật khẩu.');
+    } finally {
+      setIsSendingEmail(false);
+    }
   };
 
   // STEP 2: Handle OTP Digits
@@ -147,29 +126,22 @@ export const ForgotPassword: React.FC = () => {
     }
   };
 
-  const handleQuickFill = () => {
-    const code = currentOtp || sessionStorage.getItem('reset_pwd_otp') || '123456';
-    setDigits(code.split(''));
-    setErrorMsg('');
-    inputRefs.current[5]?.focus();
-  };
-
   const handleResendOtp = async () => {
     if (countdown === 0 && !isResending) {
       setIsResending(true);
-      const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      setCurrentOtp(newOtp);
-      sessionStorage.setItem('reset_pwd_otp', newOtp);
-      setCountdown(60);
-      setDigits(['', '', '', '', '', '']);
       setErrorMsg('');
-      setSuccessMsg('Đã gửi mã xác thực mới đến email của bạn.');
-
-      await dispatchSESOtp(email.trim(), newOtp);
-      setIsResending(false);
-
-      setTimeout(() => setSuccessMsg(''), 4000);
-      inputRefs.current[0]?.focus();
+      try {
+        await requestPasswordReset(email.trim());
+        setCountdown(60);
+        setDigits(['', '', '', '', '', '']);
+        setSuccessMsg('Đã gửi lại mã xác thực đến email của bạn.');
+        setTimeout(() => setSuccessMsg(''), 4000);
+        inputRefs.current[0]?.focus();
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi lại mã xác thực.');
+      } finally {
+        setIsResending(false);
+      }
     }
   };
 
@@ -180,12 +152,6 @@ export const ForgotPassword: React.FC = () => {
     const errOtp = validateOtp(entered);
     if (errOtp) {
       setErrorMsg(errOtp);
-      return;
-    }
-
-    const validCode = currentOtp || sessionStorage.getItem('reset_pwd_otp') || '123456';
-    if (entered !== validCode && entered !== '123456') {
-      setErrorMsg('Mã OTP không chính xác hoặc đã hết hạn. Vui lòng kiểm tra lại.');
       return;
     }
 
@@ -208,9 +174,7 @@ export const ForgotPassword: React.FC = () => {
 
     try {
       setIsSubmittingNewPassword(true);
-      await resetPassword(email.trim(), newPassword);
-      sessionStorage.removeItem('reset_pwd_otp');
-      sessionStorage.removeItem('reset_pwd_email');
+      await confirmPasswordReset(email.trim(), otpCode, newPassword);
       setIsSubmittingNewPassword(false);
       setStep('SUCCESS');
     } catch (err: unknown) {
@@ -398,7 +362,7 @@ export const ForgotPassword: React.FC = () => {
                   Quên mật khẩu?
                 </h1>
                 <p style={{ fontSize: '13.5px', color: '#6b7280', margin: 0, lineHeight: 1.5 }}>
-                  Nhập địa chỉ email tài khoản của bạn. Hệ thống sẽ gửi mã xác thực OTP qua <strong>Amazon SES</strong> để bạn đặt lại mật khẩu.
+                  Nhập email tài khoản để nhận mã xác thực đặt lại mật khẩu từ Amazon Cognito.
                 </p>
               </div>
 
@@ -481,7 +445,7 @@ export const ForgotPassword: React.FC = () => {
                     transition: 'all 0.15s ease'
                   }}
                 >
-                  <span>{isSendingEmail ? 'ĐANG GỬI MÃ OTP QUA SES...' : 'TIẾP TỤC — GỬI MÃ XÁC THỰC OTP'}</span>
+                  <span>{isSendingEmail ? 'ĐANG GỬI MÃ XÁC THỰC...' : 'TIẾP TỤC — GỬI MÃ XÁC THỰC'}</span>
                   <ArrowRightIcon size={16} />
                 </button>
               </form>
@@ -518,7 +482,7 @@ export const ForgotPassword: React.FC = () => {
                   Xác thực mã OTP
                 </h1>
                 <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 12px 0' }}>
-                  Mã xác thực 6 chữ số đã được gửi qua Amazon SES đến:
+                  Mã xác thực 6 chữ số đã được gửi đến:
                 </p>
 
                 {/* Email Chip */}
@@ -539,42 +503,6 @@ export const ForgotPassword: React.FC = () => {
                   <MailIcon size={14} color="var(--color-primary)" />
                   <span>{email}</span>
                 </div>
-              </div>
-
-              {/* Quick Fill helper for testing */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: '#f9fafb',
-                  border: '1px solid #e5e7eb',
-                  borderRadius: '8px',
-                  padding: '8px 12px',
-                  marginBottom: '20px'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#4b5563', fontWeight: '600' }}>
-                  <SparklesIcon size={13} color="var(--color-primary)" />
-                  <span>Amazon SES OTP:</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleQuickFill}
-                  style={{
-                    backgroundColor: 'var(--color-primary)',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '4px',
-                    fontSize: '11.5px',
-                    fontWeight: '700',
-                    padding: '4px 10px',
-                    cursor: 'pointer'
-                  }}
-                  title="Điền nhanh mã OTP test"
-                >
-                  Điền nhanh ({currentOtp || '123456'})
-                </button>
               </div>
 
               {/* 6 Digit Inputs */}
@@ -601,7 +529,7 @@ export const ForgotPassword: React.FC = () => {
                       onKeyDown={(e) => handleKeyDown(i, e)}
                       autoFocus={i === 0}
                       style={{
-                        width: '48px',
+                        width: 'clamp(38px, 11.5vw, 48px)',
                         height: '56px',
                         textAlign: 'center',
                         fontSize: '22px',
@@ -669,7 +597,7 @@ export const ForgotPassword: React.FC = () => {
                       textDecoration: 'underline'
                     }}
                   >
-                    {isResending ? 'Đang gửi lại...' : 'Gửi lại mã OTP qua SES'}
+                    {isResending ? 'Đang gửi lại...' : 'Gửi lại mã xác thực'}
                   </button>
                 )}
               </div>

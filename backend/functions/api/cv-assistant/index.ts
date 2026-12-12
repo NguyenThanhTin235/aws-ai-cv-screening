@@ -280,7 +280,8 @@ async function ensureCvVersionStructured(
   userRole: string,
   userEmail: string,
   userFullName: string | undefined,
-  deps: CvAssistantDeps
+  deps: CvAssistantDeps,
+  options?: { skipAiStructuring?: boolean }
 ): Promise<{
   cvItem: Record<string, unknown>;
   versionItem: Record<string, unknown>;
@@ -355,19 +356,23 @@ async function ensureCvVersionStructured(
   });
 
   let structuredDoc: StructuredCvDocument;
-  try {
-    const structuredRes = await invokeStructuredBedrock({
-      systemPrompt: CV_STRUCTURER_SYSTEM_PROMPT,
-      userPrompt: buildCvStructurerUserPrompt(redacted.text),
-      schema: StructuredCvDocumentSchema,
-      maxTokens: 4096,
-      temperature: 0.0,
-      region,
-      client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
-    });
-    structuredDoc = structuredRes.data;
-  } catch {
+  if (options?.skipAiStructuring) {
     structuredDoc = parsePlainTextToStructuredCv(redacted.text);
+  } else {
+    try {
+      const structuredRes = await invokeStructuredBedrock({
+        systemPrompt: CV_STRUCTURER_SYSTEM_PROMPT,
+        userPrompt: buildCvStructurerUserPrompt(redacted.text),
+        schema: StructuredCvDocumentSchema,
+        maxTokens: 4096,
+        temperature: 0.0,
+        region,
+        client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
+      });
+      structuredDoc = structuredRes.data;
+    } catch {
+      structuredDoc = parsePlainTextToStructuredCv(redacted.text);
+    }
   }
 
   const structuredJsonS3Key = `cv-artifacts/vault/${cvItem.userId}/${cvId}/${versionId}.json`;
@@ -1279,6 +1284,7 @@ export async function handleCvAssistant(
           return errorResponse('BAD_REQUEST', 'Vui lòng chọn CV để đánh giá mức độ phù hợp.', 400);
         }
 
+        const matchStartedAt = Date.now();
         const { cvItem, structuredDoc } = await ensureCvVersionStructured(
           reqCvId,
           reqVerId,
@@ -1286,8 +1292,10 @@ export async function handleCvAssistant(
           user.role,
           user.email,
           user.fullName,
-          deps
+          deps,
+          { skipAiStructuring: true }
         );
+        const structuredMs = Date.now() - matchStartedAt;
 
         const matchSk = `CV_MATCH#${jobId}#${reqCvId}#${reqVerId}`;
         if (!forceRefresh) {
@@ -1327,11 +1335,23 @@ export async function handleCvAssistant(
           systemPrompt: CANDIDATE_JOB_MATCH_SYSTEM_PROMPT,
           userPrompt: buildCandidateMatchUserPrompt(structuredDoc, normalizedJob),
           schema: CandidateJobMatchSchema,
-          maxTokens: 3000,
+          maxTokens: 4096,
           temperature: 0.1,
           region,
           client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
         });
+        console.info(
+          JSON.stringify({
+            event: 'CV_MATCH_TIMING',
+            jobId,
+            cvId: reqCvId,
+            versionId: reqVerId,
+            structuredMs,
+            bedrockMs: aiRes.latencyMs,
+            totalMs: Date.now() - matchStartedAt,
+            outputTokens: aiRes.usage.outputTokens
+          })
+        );
 
         const matchId = `mch_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         const resultS3Key = `cv-artifacts/vault/${cvItem.userId}/${reqCvId}/match_${jobId}_${reqVerId}.json`;
@@ -1403,7 +1423,8 @@ export async function handleCvAssistant(
           user.role,
           user.email,
           user.fullName,
-          deps
+          deps,
+          { skipAiStructuring: true }
         );
 
         const matchSk = `CV_MATCH#${jobId}#${reqCvId}#${reqVerId}`;

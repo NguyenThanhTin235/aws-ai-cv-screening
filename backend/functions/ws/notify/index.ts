@@ -15,13 +15,24 @@ export interface NotifyEvent {
   matchLevel?: string;
 }
 
+interface NotifyDeps {
+  docClient?: { send: (command: unknown) => Promise<Record<string, unknown>> };
+  tableName?: string;
+  wsEndpoint?: string;
+  apiGwClient?: { send: (command: PostToConnectionCommand) => Promise<unknown> };
+}
+
 const WS_API_ENDPOINT = process.env.WS_API_ENDPOINT || '';
 
-async function queryConnections(gsi2Pk: string): Promise<string[]> {
+async function queryConnections(
+  gsi2Pk: string,
+  ddb: NonNullable<NotifyDeps['docClient']>,
+  tableName: string
+): Promise<string[]> {
   if (!gsi2Pk) return [];
-  const res = await docClient.send(
+  const res = await ddb.send(
     new QueryCommand({
-      TableName: TABLE_NAME,
+      TableName: tableName,
       IndexName: 'GSI2',
       KeyConditionExpression: 'GSI2PK = :pk AND begins_with(GSI2SK, :connPrefix)',
       ExpressionAttributeValues: {
@@ -30,27 +41,30 @@ async function queryConnections(gsi2Pk: string): Promise<string[]> {
       }
     })
   );
-  return (res.Items || [])
-    .map((item) => String(item.connectionId || ''))
-    .filter(Boolean);
+  const items = (res.Items as Array<Record<string, unknown>> | undefined) || [];
+  return items.map((item) => String(item.connectionId || '')).filter(Boolean);
 }
 
-export const handler = async (event: NotifyEvent) => {
-  if (!WS_API_ENDPOINT || !event.applicationId) {
+export async function handleNotify(event: NotifyEvent, deps: NotifyDeps = {}) {
+  const wsEndpoint = deps.wsEndpoint ?? WS_API_ENDPOINT;
+  if (!wsEndpoint || !event.applicationId) {
     return { sent: 0, failed: 0, cleaned: 0, skipped: true };
   }
 
   try {
-    const client = new ApiGatewayManagementApiClient({ endpoint: WS_API_ENDPOINT });
+    const ddb = deps.docClient || (docClient as unknown as NonNullable<NotifyDeps['docClient']>);
+    const tableName = deps.tableName || TABLE_NAME;
+    const client = deps.apiGwClient ||
+      (new ApiGatewayManagementApiClient({ endpoint: wsEndpoint }) as unknown as NonNullable<NotifyDeps['apiGwClient']>);
     const targets = new Set<string>();
 
     const [candConns, compConns] = await Promise.all([
-      event.candidateId ? queryConnections(`WSUSER#${event.candidateId}`) : Promise.resolve([]),
-      event.companyId ? queryConnections(`WSCOMP#${event.companyId}`) : Promise.resolve([])
+      event.candidateId ? queryConnections(`WSUSER#${event.candidateId}`, ddb, tableName) : Promise.resolve([]),
+      event.companyId ? queryConnections(`WSCOMP#${event.companyId}`, ddb, tableName) : Promise.resolve([])
     ]);
 
-    candConns.forEach((c) => targets.add(c));
-    compConns.forEach((c) => targets.add(c));
+    candConns.forEach((connectionId) => targets.add(connectionId));
+    compConns.forEach((connectionId) => targets.add(connectionId));
 
     if (targets.size === 0) {
       return { sent: 0, failed: 0, cleaned: 0 };
@@ -87,9 +101,9 @@ export const handler = async (event: NotifyEvent) => {
           const errName = (err as { name?: string })?.name;
           if (status === 410 || errName === 'GoneException') {
             cleaned += 1;
-            await docClient.send(
+            await ddb.send(
               new DeleteCommand({
-                TableName: TABLE_NAME,
+                TableName: tableName,
                 Key: { PK: `WSCONN#${connectionId}`, SK: 'METADATA' }
               })
             );
@@ -106,4 +120,6 @@ export const handler = async (event: NotifyEvent) => {
     console.warn('[WS Notify Top-Level Warning]:', err);
     return { sent: 0, failed: 1, cleaned: 0 };
   }
-};
+}
+
+export const handler = (event: NotifyEvent) => handleNotify(event);

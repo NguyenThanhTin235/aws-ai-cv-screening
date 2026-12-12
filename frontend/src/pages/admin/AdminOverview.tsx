@@ -1,275 +1,144 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import React, { useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import type { AdminOverviewData, MonitoringAlarm, Permission } from '../../types';
+import { Can } from '../../components/common/Can';
 import { api } from '../../services/api';
-import type { AdminOverviewData, HealthStatus } from '../../types';
-import {
-  formatAlarmName,
-  formatAlarmState,
-  formatExecutionStatus
-} from '../../utils/viLabels';
+import { useAuth } from '../../context/AuthContext';
+import type { MonitoringRange } from '../../types';
+import { formatAlarmName, formatAlarmState } from '../../utils/viLabels';
+import { MonitoringToolbar } from '../../components/monitoring/MonitoringToolbar';
+import { StaleDataBanner } from '../../components/monitoring/StaleDataBanner';
+import { useMonitoringRange } from '../../components/monitoring/useMonitoringRange';
+import { useMonitoringRequest } from '../../components/monitoring/useMonitoringRequest';
+import { AdminPageHeader } from '../../components/admin/AdminPageHeader';
+import { AdminSkeleton } from '../../components/admin/AdminSkeleton';
 
-type TimeRange = 'today' | '7d' | '30d';
+
+const number = new Intl.NumberFormat('vi-VN');
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
+const rangeValues: MonitoringRange[] = ['1h', '6h', '24h', '7d', '30d'];
+
+type OverviewAlarm = {
+  alarmName: string;
+  title?: string;
+  stateValue: string;
+  stateReason?: string;
+  stateUpdatedTimestamp?: string;
+};
+type OverviewViewData = Omit<AdminOverviewData, 'alarms'> & { alarms: OverviewAlarm[] };
+
+const DrilldownKpi: React.FC<{ to: string; permission: Permission; className?: string; children: React.ReactNode }> = ({ to, permission, className, children }) => (
+  <Can permission={permission} fallback={<div className={`mon-kpi-tile ${className || ''}`}>{children}</div>}>
+    <Link to={to} className={`mon-kpi-tile ${className || ''}`}>{children}</Link>
+  </Can>
+);
+
+function stateClass(value?: string) {
+  if (value === 'HEALTHY' || value === 'OK' || value === 'SUCCEEDED') return 'is-good';
+  if (value === 'CRITICAL' || value === 'ALARM' || value === 'FAILED') return 'is-bad';
+  return 'is-warn';
+}
 
 export const AdminOverview: React.FC = () => {
-  const { user } = useAuth();
-  const [health, setHealth] = useState<HealthStatus>({ status: 'CHECKING' });
-  const [overview, setOverview] = useState<AdminOverviewData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [timeRange, setTimeRange] = useState<TimeRange>('7d');
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [h, ov] = await Promise.all([api.checkHealth(), api.getAdminOverview()]);
-      setHealth(h);
-      setOverview(ov);
-    } catch (err: any) {
-      setError(err?.message || 'Không thể tải dữ liệu tổng quan hệ thống.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const nowMs = Date.now();
-  const rangeMs =
-    timeRange === 'today' ? 24 * 3600 * 1000 : timeRange === '7d' ? 7 * 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000;
-
-  const filteredExecutions = (overview?.recentExecutions || []).filter((ex) => {
-    if (!ex.startDate) return true;
-    return nowMs - new Date(ex.startDate).getTime() <= rangeMs;
-  });
-
-  const totalApps = overview?.counts.totalApplications || 0;
-  const aiCompletedPct = totalApps > 0 ? Math.round(((overview?.counts.aiCompleted || 0) / totalApps) * 100) : 0;
-  const strongMatchPct = totalApps > 0 ? Math.round(((overview?.counts.strongMatches || 0) / totalApps) * 100) : 0;
-  const manualReviewPct = totalApps > 0 ? Math.round(((overview?.counts.needsManualReview || 0) / totalApps) * 100) : 0;
+  const { range, setRange } = useMonitoringRange();
+  const { hasPermission } = useAuth();
+  const canReadMonitoring = hasPermission('monitoring:read');
+  const canReadFinops = hasPermission('monitoring:finops_read');
+  const request = useCallback<() => Promise<OverviewViewData>>(async () => {
+    const [overview, alarmsRes] = await Promise.all([
+      api.getAdminOverview(rangeValues.includes(range) ? range : '24h'),
+      canReadMonitoring ? api.getMonitoringAlarms().catch(() => null) : Promise.resolve(null)
+    ]);
+    const finopsSummary = canReadFinops && overview.finops?.currentMonthUsd === undefined
+      ? await api.getFinOpsSummary().catch(() => null)
+      : null;
+    const cloudWatchAlarms: OverviewAlarm[] = alarmsRes?.alarms?.length
+      ? alarmsRes.alarms.map((alarm: MonitoringAlarm) => ({
+          alarmName: alarm.AlarmName,
+          title: alarm.runbook?.title,
+          stateValue: alarm.StateValue,
+          stateReason: alarm.StateReason,
+          stateUpdatedTimestamp: alarm.StateUpdatedTimestamp
+        }))
+      : (overview.alarms || []).map((alarm) => ({ ...alarm }));
+    const alarmPriority: Record<string, number> = { ALARM: 0, INSUFFICIENT_DATA: 1, OK: 2 };
+    const alarms = cloudWatchAlarms.sort((a, b) => {
+      const priorityDifference = (alarmPriority[a.stateValue] ?? 3) - (alarmPriority[b.stateValue] ?? 3);
+      if (priorityDifference !== 0) return priorityDifference;
+      return new Date(b.stateUpdatedTimestamp || 0).getTime() - new Date(a.stateUpdatedTimestamp || 0).getTime();
+    });
+    const activeAlarmCount = alarms.filter((alarm) => alarm.stateValue === 'ALARM').length;
+    const hasDlqMessages = overview.queues.dlqVisible > 0;
+    const systemStatus = activeAlarmCount > 0 && hasDlqMessages ? 'CRITICAL' : activeAlarmCount > 0 || hasDlqMessages ? 'DEGRADED' : 'HEALTHY';
+    return {
+      ...overview,
+      finops: finopsSummary ? {
+        ...overview.finops,
+        currentMonthUsd: finopsSummary.currentMonthUsd,
+        monthlyBudgetUsd: finopsSummary.monthlyBudgetUsd
+      } : overview.finops,
+      alarms,
+      systemStatus
+    };
+  }, [range, canReadMonitoring, canReadFinops]);
+  const { data, loading, error, lastUpdated, refresh } = useMonitoringRequest(request);
+  const effectiveUpdated = data?.cachedAt || lastUpdated;
 
   return (
-    <div>
-      <div className="ad-topbar">
-        <div>
-          <h1 className="ad-title">Tổng quan hệ thống</h1>
-          <p className="ad-subtitle">
-            Quản trị viên: {user?.email} · Giám sát vận hành hạ tầng đám mây (us-east-1)
-          </p>
+    <div className="mon-page">
+      <AdminPageHeader title="Tổng quan vận hành" subtitle="Trạng thái CloudJob, hàng đợi, quy trình AI và cảnh báo AWS đang cần chú ý." breadcrumbs={['Quản trị', 'Tổng quan']} />
+      <MonitoringToolbar range={range} onRangeChange={setRange} onRefresh={refresh} lastUpdated={data?.cachedAt || lastUpdated} loading={loading} />
+      <StaleDataBanner stale={data?.stale} cachedAt={data?.cachedAt} warnings={data?.warnings} />
+
+      {loading && <AdminSkeleton variant="dashboard" label="Đang tải dữ liệu tổng quan" />}
+      {!loading && error && <div className="mon-state mon-state-error" role="alert"><p>{error}</p><button className="mon-button" type="button" onClick={refresh}>Thử tải lại</button></div>}
+      {!loading && !error && data && <>
+        <section className="mon-status-strip" aria-label="Tình trạng tổng thể">
+          <div className={`mon-status-tile ${stateClass(data.systemStatus)}`}>
+            <span className="mon-overline">Tình trạng hệ thống</span>
+            <strong className={`mon-status-text ${stateClass(data.systemStatus)}`}>{data.systemStatus === 'HEALTHY' ? 'Hoạt động bình thường' : data.systemStatus === 'CRITICAL' ? 'Cần xử lý ngay' : 'Có dấu hiệu suy giảm'}</strong>
+          </div>
+          <div className={`mon-status-tile ${data.alarms.some((alarm) => alarm.stateValue === 'ALARM') ? 'is-bad' : 'is-good'}`}><span className="mon-overline">Cảnh báo CloudWatch</span><strong>{data.alarms.filter((alarm) => alarm.stateValue === 'ALARM').length} đang báo động</strong></div>
+          <div className={`mon-status-tile ${data.queues.dlqVisible > 0 ? 'is-bad' : 'is-good'}`}><span className="mon-overline">Thông điệp DLQ</span><strong className={data.queues.dlqVisible > 0 ? 'mon-value-bad' : ''}>{number.format(data.queues.dlqVisible)}</strong></div>
+          <div className="mon-status-tile is-neutral"><span className="mon-overline">Dữ liệu cập nhật</span><strong>{effectiveUpdated ? new Date(effectiveUpdated).toLocaleTimeString('vi-VN') : 'Chưa có dấu thời gian'}</strong></div>
+        </section>
+
+        <section className="mon-kpi-grid" aria-label="Chỉ số vận hành">
+          <DrilldownKpi permission="monitoring:read" to="/admin/monitoring/infrastructure?tab=ai-pipeline" className="mon-kpi-tone-emerald"><span>Ứng tuyển</span><strong>{number.format(data.counts.totalApplications)}</strong><small>{number.format(data.counts.aiCompleted)} đã hoàn tất AI</small></DrilldownKpi>
+          <DrilldownKpi permission="monitoring:read" to="/admin/monitoring/infrastructure?tab=ai-pipeline" className="mon-kpi-tone-amber"><span>Hồ sơ cần rà soát</span><strong className={data.counts.needsManualReview ? 'mon-value-warn' : ''}>{number.format(data.counts.needsManualReview)}</strong><small>Đang chờ quyết định thủ công</small></DrilldownKpi>
+          <DrilldownKpi permission="monitoring:read" to="/admin/monitoring/infrastructure" className="mon-kpi-tone-sky"><span>CV đang chờ xử lý</span><strong>{number.format(data.queues.cvQueueVisible)}</strong><small>{number.format(data.queues.cvQueueInFlight)} đang được xử lý</small></DrilldownKpi>
+          <Can permission="monitoring:finops_read" fallback={<div className="mon-kpi-tile mon-kpi-tone-teal"><span>Chi phí tháng này</span><strong>Chưa có dữ liệu</strong><small>Chi phí chưa được đồng bộ vào tổng quan</small></div>}><div className="mon-kpi-tile mon-kpi-tone-teal"><span>Chi phí tháng này</span><strong>{data.finops.currentMonthUsd === undefined ? 'Chưa có dữ liệu' : usd.format(data.finops.currentMonthUsd)}</strong><small>{data.finops.currentMonthUsd === undefined ? 'Chi phí chưa được đồng bộ vào tổng quan' : `Ngân sách ${usd.format(data.finops.monthlyBudgetUsd)}`}</small></div></Can>
+        </section>
+
+        <div className="mon-dashboard-grid">
+          <section className="mon-panel mon-panel-full">
+            <header className="mon-panel-header"><div><h2>Cảnh báo CloudWatch</h2><p>{data.alarms.length} alarm được theo dõi · cập nhật mới nhất</p></div><Can permission="monitoring:read"><Link className="mon-text-link" to="/admin/monitoring/infrastructure?tab=alerts">Mở cảnh báo</Link></Can></header>
+            {data.alarms.length === 0 ? <div className="mon-empty">Chưa có CloudWatch Alarm trong phạm vi được cấu hình.</div> : <div className="mon-list">
+              {data.alarms.slice(0, 6).map((alarm) => <div className="mon-list-row" key={alarm.alarmName}>
+                <div className="mon-row-main"><strong>{alarm.title || formatAlarmName(alarm.alarmName)}</strong><small>{alarm.stateUpdatedTimestamp ? `${new Date(alarm.stateUpdatedTimestamp).toLocaleString('vi-VN')} · ` : ''}{alarm.stateReason || alarm.alarmName}</small></div>
+                <span className={`mon-state-pill ${stateClass(alarm.stateValue)}`}>{formatAlarmState(alarm.stateValue)}</span>
+              </div>)}
+            </div>}
+          </section>
+          <section className="mon-panel mon-panel-six">
+            <header className="mon-panel-header"><div><h2>Hàng đợi xử lý</h2><p>Độ sâu hiện tại theo SQS</p></div></header>
+            <div className="mon-metric-list">
+              <div><span>CV chờ xử lý</span><strong>{number.format(data.queues.cvQueueVisible)}</strong></div>
+              <div><span>CV đang xử lý</span><strong>{number.format(data.queues.cvQueueInFlight)}</strong></div>
+              <div><span>CV DLQ</span><strong className={data.queues.dlqVisible ? 'mon-value-bad' : ''}>{number.format(data.queues.dlqVisible)}</strong></div>
+              <div><span>Thông báo DLQ</span><strong className={data.queues.notificationDlqVisible ? 'mon-value-warn' : ''}>{number.format(data.queues.notificationDlqVisible || 0)}</strong></div>
+            </div>
+          </section>
+          <section className="mon-panel mon-panel-six">
+            <header className="mon-panel-header"><div><h2>Chỉ số nghiệp vụ</h2><p>Tổng hợp từ hồ sơ hiện có</p></div></header>
+            <div className="mon-metric-list">
+              <div><span>Tin tuyển dụng đang mở</span><strong>{number.format(data.counts.openJobs)} / {number.format(data.counts.totalJobs)}</strong></div>
+              <div><span>Doanh nghiệp</span><strong>{number.format(data.counts.totalCompanies)}</strong></div>
+              <div><span>Hồ sơ rất phù hợp</span><strong>{number.format(data.counts.strongMatches)}</strong></div>
+            </div>
+          </section>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          <div className="ad-segmented" role="group" aria-label="Khoảng thời gian">
-            <button
-              type="button"
-              className={`ad-seg-btn ${timeRange === 'today' ? 'active' : ''}`}
-              onClick={() => setTimeRange('today')}
-            >
-              Hôm nay
-            </button>
-            <button
-              type="button"
-              className={`ad-seg-btn ${timeRange === '7d' ? 'active' : ''}`}
-              onClick={() => setTimeRange('7d')}
-            >
-              7 ngày qua
-            </button>
-            <button
-              type="button"
-              className={`ad-seg-btn ${timeRange === '30d' ? 'active' : ''}`}
-              onClick={() => setTimeRange('30d')}
-            >
-              30 ngày qua
-            </button>
-          </div>
-          <button type="button" className="ad-btn" onClick={loadData}>
-            Làm mới
-          </button>
-        </div>
-      </div>
-
-      {loading && <div className="ad-card">Đang tải chỉ số vận hành hệ thống...</div>}
-      {!loading && error && <div className="ad-card" style={{ color: '#b42318' }}>{error}</div>}
-
-      {!loading && !error && overview && (
-        <>
-          <div className="ad-stats-grid">
-            <div className="ad-card-hero">
-              <div className="ad-hero-label">Hồ sơ AI đã chấm điểm</div>
-              <div className="ad-hero-value">
-                {overview.counts.aiCompleted} / {overview.counts.totalApplications}
-              </div>
-              <div className="ad-hero-divider" />
-              <div className="ad-hero-sub">
-                Rất phù hợp: {overview.counts.strongMatches} · Cần chấm thủ công: {overview.counts.needsManualReview}
-              </div>
-            </div>
-
-            <div className="ad-card">
-              <div className="ad-stat-label">Tin tuyển dụng (Đang mở / Tổng)</div>
-              <div className="ad-stat-value">
-                {overview.counts.openJobs} / {overview.counts.totalJobs}
-              </div>
-              <div className="ad-stat-sub">Đang tạm khóa: {overview.counts.suspendedJobs}</div>
-            </div>
-
-            <div className="ad-card">
-              <div className="ad-stat-label">Hàng đợi xử lý và lỗi</div>
-              <div
-                className="ad-stat-value"
-                style={{ color: overview.queues.dlqVisible > 0 ? '#b42318' : 'var(--color-primary)' }}
-              >
-                {overview.queues.dlqVisible} thông điệp lỗi
-              </div>
-              <div className="ad-stat-sub">Đang chờ xử lý: {overview.queues.cvQueueVisible}</div>
-            </div>
-
-            <div className="ad-card">
-              <div className="ad-stat-label">Yêu cầu xóa dữ liệu chờ duyệt</div>
-              <div
-                className="ad-stat-value"
-                style={{ color: overview.counts.pendingDsrRequests > 0 ? '#92400e' : 'var(--color-primary)' }}
-              >
-                {overview.counts.pendingDsrRequests}
-              </div>
-              <div className="ad-stat-sub">Doanh nghiệp: {overview.counts.totalCompanies}</div>
-            </div>
-          </div>
-
-          <div className="ad-card" style={{ marginBottom: '22px' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-              <h2 style={{ fontSize: 'calc(1rem * var(--heading-scale, 1))', fontWeight: 700, margin: 0 }}>
-                Phân bố hồ sơ AI và Tình trạng dịch vụ
-              </h2>
-              <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '0.8125rem' }}>
-                <span style={{ fontWeight: 700, color: health.status === 'UP' ? 'var(--color-primary)' : '#b42318' }}>
-                  Cổng API: {health.status === 'UP' ? 'Hoạt động bình thường (200)' : 'Đang kiểm tra'} ({health.latencyMs ?? 0}ms)
-                </span>
-                <span style={{ color: '#475569' }}>
-                  Ngân sách vận hành: ${overview.finops.monthlyBudgetUsd.toFixed(2)}/tháng · Tiết kiệm chi phí mạng: ${overview.finops.networkSavingsMonthlyUsd.toFixed(2)}/tháng
-                </span>
-              </div>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                  <span>Tỷ lệ hoàn tất chấm điểm AI</span>
-                  <strong>{aiCompletedPct}%</strong>
-                </div>
-                <div className="ad-bar-track">
-                  <div className="ad-bar-fill" style={{ width: `${aiCompletedPct}%` }} />
-                </div>
-              </div>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                  <span>Tỷ lệ rất phù hợp</span>
-                  <strong>{strongMatchPct}%</strong>
-                </div>
-                <div className="ad-bar-track">
-                  <div className="ad-bar-fill" style={{ width: `${strongMatchPct}%`, backgroundColor: 'var(--color-primary)' }} />
-                </div>
-              </div>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px' }}>
-                  <span>Tỷ lệ cần chấm thủ công</span>
-                  <strong>{manualReviewPct}%</strong>
-                </div>
-                <div className="ad-bar-track">
-                  <div className="ad-bar-fill" style={{ width: `${manualReviewPct}%`, backgroundColor: '#d97706' }} />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
-            <div className="ad-card">
-              <h2 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 12px 0' }}>
-                Cảnh báo hệ thống (CloudWatch)
-              </h2>
-              {overview.alarms.length === 0 ? (
-                <p style={{ fontSize: '13px', color: '#64748b' }}>Chưa có dữ liệu cảnh báo.</p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {overview.alarms.map((al) => (
-                    <div
-                      key={al.alarmName}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '10px 12px',
-                        backgroundColor: '#f8fafc',
-                        borderRadius: '8px',
-                        border: '1px solid #e2e8f0'
-                      }}
-                    >
-                      <span style={{ fontSize: '13px', fontWeight: 600 }}>{formatAlarmName(al.alarmName)}</span>
-                      <span
-                        className={`ad-badge ${
-                          al.stateValue === 'OK'
-                            ? 'ad-badge-ok'
-                            : al.stateValue === 'ALARM'
-                            ? 'ad-badge-danger'
-                            : 'ad-badge-warn'
-                        }`}
-                      >
-                        {formatAlarmState(al.stateValue)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="ad-card">
-              <h2 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 12px 0' }}>
-                Lượt chạy quy trình tự động ({filteredExecutions.length})
-              </h2>
-              {filteredExecutions.length === 0 ? (
-                <p style={{ fontSize: '13px', color: '#64748b' }}>Không có lượt chạy nào trong khoảng thời gian đã chọn.</p>
-              ) : (
-                <div className="ad-table-wrap" style={{ border: 'none' }}>
-                  <table className="ad-table">
-                    <thead>
-                      <tr>
-                        <th>Mã lượt chạy</th>
-                        <th>Trạng thái</th>
-                        <th>Thời điểm</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredExecutions.slice(0, 6).map((ex) => (
-                        <tr key={ex.name}>
-                          <td style={{ fontFamily: 'monospace', fontSize: '12px' }}>{ex.name.slice(0, 14)}...</td>
-                          <td>
-                            <span
-                              className={`ad-badge ${
-                                ex.status === 'SUCCEEDED'
-                                  ? 'ad-badge-ok'
-                                  : ex.status === 'FAILED'
-                                  ? 'ad-badge-danger'
-                                  : 'ad-badge-warn'
-                              }`}
-                            >
-                              {formatExecutionStatus(ex.status)}
-                            </span>
-                          </td>
-                          <td style={{ fontSize: '12px' }}>
-                            {ex.startDate ? new Date(ex.startDate).toLocaleString('vi-VN') : '-'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </>
-      )}
+      </>}
     </div>
   );
 };

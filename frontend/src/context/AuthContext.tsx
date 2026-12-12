@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserProfile, UserRole } from '../types';
+import { hasPermission as hasOne } from '../utils/permissions';
 import { api } from '../services/api';
 
 interface RegisterData {
@@ -21,10 +22,15 @@ interface AuthContextType {
   register: (data: RegisterData) => Promise<{ success: boolean; email: string }>;
   verifyOtp: (email: string, otp: string) => Promise<boolean>;
   resendOtp: (email: string) => Promise<void>;
-  resetPassword: (email: string, newPass: string) => Promise<boolean>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  confirmPasswordReset: (email: string, code: string, newPassword: string) => Promise<void>;
   logout: () => void;
   switchRole: (role: UserRole) => void;
   loginWithFederatedTokens: (tokens: { idToken: string; accessToken: string }, profile: Partial<UserProfile>) => void;
+  hasPermission: (permission: string) => boolean;
+  hasAnyPermission: (permissions: string[]) => boolean;
+  refreshPermissions: () => Promise<void>;
+  logoutAllDevices: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -35,6 +41,9 @@ const DEMO_USERS: Record<UserRole, UserProfile> = {
     email: 'nguyen.van.an@cloudjob.vn',
     fullName: 'Nguyễn Văn An',
     role: 'candidate',
+    platformRole: 'candidate',
+    accountStatus: 'ACTIVE',
+    permissions: ['candidate:cv_vault', 'candidate:apply', 'candidate:privacy'],
     phone: '0912 345 678',
     createdAt: '2026-10-28T08:00:00Z'
   },
@@ -43,6 +52,10 @@ const DEMO_USERS: Record<UserRole, UserProfile> = {
     email: 'recruiter@finstream.vn',
     fullName: 'Hoàng Thu Mai',
     role: 'recruiter',
+    platformRole: 'recruiter',
+    companyRole: 'company_owner',
+    accountStatus: 'ACTIVE',
+    permissions: ['company:read', 'company:update_profile', 'company_members:read', 'company_members:manage', 'jobs:create', 'jobs:manage_own', 'jobs:manage_company', 'applications:read', 'applications:decide', 'applications:review', 'applications:rescore', 'talent_pool:manage'],
     companyId: 'comp_finstream_001',
     companyName: 'FinStream Digital Bank',
     phone: '0988 765 432',
@@ -53,43 +66,57 @@ const DEMO_USERS: Record<UserRole, UserProfile> = {
     email: 'portal-dev-admin@screening.aws.internal',
     fullName: 'AWS Portal Administrator',
     role: 'admin',
+    platformRole: 'super_admin',
+    accountStatus: 'ACTIVE',
+    permissions: ['accounts:read', 'accounts:create_admin', 'accounts:update_status', 'accounts:assign_role', 'accounts:force_logout', 'accounts:reset_password', 'roles:read', 'roles:write', 'audit:read', 'moderation:jobs', 'moderation:companies', 'dsr:read', 'dsr:approve', 'ops:overview', 'ops:dlq', 'ops:dlq_destructive', 'monitoring:read', 'monitoring:incidents_manage', 'monitoring:security_read', 'monitoring:finops_read', 'system:site_config', 'cms:manage', 'company:read', 'company:update_profile', 'company_members:read', 'company_members:manage', 'jobs:create', 'jobs:manage_own', 'jobs:manage_company', 'applications:read', 'applications:decide', 'applications:review', 'applications:rescore', 'talent_pool:manage', 'candidate:cv_vault', 'candidate:apply', 'candidate:privacy'],
     createdAt: '2026-10-27T00:00:00Z'
   }
 };
 
 const USERS_REGISTRY_KEY = 'cloudjob_registered_users';
+const ENABLE_DEMO_AUTH = import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_AUTH === 'true';
+const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || '';
 
-// Helper to get registered users map from localStorage
-const getRegisteredUsersMap = (): Record<string, UserProfile & { password?: string }> => {
+// UX fallback for existing admin sessions created before the RBAC permissions endpoint was deployed.
+// Backend authorization remains authoritative for every mutation and protected API request.
+const ADMIN_NAV_PERMISSIONS = [
+  'accounts:read', 'accounts:create_admin', 'accounts:update_status', 'accounts:assign_role',
+  'accounts:force_logout', 'accounts:reset_password', 'roles:read', 'roles:write', 'audit:read',
+  'ops:overview', 'ops:dlq', 'ops:dlq_destructive', 'dsr:read', 'monitoring:read',
+  'monitoring:incidents_manage', 'monitoring:security_read', 'monitoring:finops_read'
+];
+
+const getRegisteredUsersMap = (): Record<string, UserProfile> => {
   try {
     const raw = localStorage.getItem(USERS_REGISTRY_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw) as Record<string, UserProfile & { password?: string }>;
+      const sanitized: Record<string, UserProfile> = {};
+      for (const [email, profile] of Object.entries(parsed)) {
+        const safeProfile = { ...profile };
+        delete (safeProfile as UserProfile & { password?: string }).password;
+        sanitized[email] = safeProfile;
+      }
+      localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(sanitized));
+      return sanitized;
     }
   } catch (err) {
     console.error('Failed to parse registered users:', err);
   }
-  // Initialize with demo users so demo accounts have consistent full names
-  const initial: Record<string, UserProfile & { password?: string }> = {};
+  const initial: Record<string, UserProfile> = {};
   Object.values(DEMO_USERS).forEach((demo) => {
     initial[demo.email.toLowerCase()] = { ...demo };
   });
   return initial;
 };
 
-// Helper to save or update user in persistent registry
-const saveUserToRegistry = (profile: UserProfile, password?: string) => {
+const saveUserToRegistry = (profile: UserProfile) => {
   try {
     const registry = getRegisteredUsersMap();
-    const key = profile.email.trim().toLowerCase();
-    registry[key] = {
-      ...(registry[key] || {}),
-      ...profile,
-      password: password || registry[key]?.password
-    };
+    registry[profile.email.trim().toLowerCase()] = profile;
     localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
   } catch (err) {
-    console.error('Failed to save user to registry:', err);
+    console.error('Failed to save user in local registry:', err);
   }
 };
 
@@ -189,22 +216,58 @@ const cognitoRequest = async (target: string, body: Record<string, unknown>) => 
   return data;
 };
 
-const resolveRoleFromCognitoPayload = (
-  payload: Record<string, any> | null,
-  fallbackEmail: string,
-  detectRole: (email: string) => UserRole
-): UserRole => {
+const resolveRoleFromCognitoPayload = (payload: Record<string, any> | null): UserRole => {
   const groups = Array.isArray(payload?.['cognito:groups']) ? payload['cognito:groups'] : [];
-  if (groups.includes('admin')) return 'admin';
-  if (groups.includes('recruiter')) return 'recruiter';
-  if (groups.includes('candidate')) return 'candidate';
-  return detectRole(fallbackEmail);
+  const platformRole = payload?.['custom:platform_role'];
+  if (platformRole === 'super_admin' || platformRole === 'ops_admin' || platformRole === 'moderator' || groups.includes('admin') || groups.includes('super_admin') || groups.includes('ops_admin') || groups.includes('moderator')) return 'admin';
+  if (platformRole === 'recruiter' || groups.includes('recruiter')) return 'recruiter';
+  return 'candidate';
 };
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const refreshPermissions = async () => {
+    const activeToken = token || localStorage.getItem('auth_token');
+    if (!activeToken || activeToken.startsWith('mock-jwt-token-')) return;
+    api.setToken(activeToken);
+    const permissionData = await api.getMyPermissions();
+    const stored = localStorage.getItem('auth_user');
+    const base = stored ? JSON.parse(stored) as UserProfile : user;
+    if (!base) return;
+    const updated: UserProfile = {
+      ...base,
+      id: permissionData.userId || base.id,
+      email: permissionData.email || base.email,
+      fullName: permissionData.fullName || base.fullName,
+      role: permissionData.role || base.role,
+      platformRole: permissionData.platformRole as UserProfile['platformRole'],
+      companyId: permissionData.companyId,
+      companyRole: permissionData.companyRole as UserProfile['companyRole'],
+      accountStatus: permissionData.accountStatus as UserProfile['accountStatus'],
+      tokenVersion: permissionData.tokenVersion,
+      permissions: permissionData.permissions || []
+    };
+    setUser(updated);
+    localStorage.setItem('auth_user', JSON.stringify(updated));
+    saveUserToRegistry(updated);
+  };
+
+  const logoutAllDevices = async () => {
+    await api.logoutAllDevices();
+    logout();
+  };
+
+  const permissions = user?.permissions || [];
+  const hasPermission = (permission: string) => {
+    if (hasOne(permissions, permission)) return true;
+    // Existing Cognito admin profiles may not have the newly added permission payload yet.
+    // Show the management entry points while the API remains the final authorization gate.
+    return user?.role === 'admin' && permissions.length === 0 && ADMIN_NAV_PERMISSIONS.includes(permission);
+  };
+  const hasAnyPermission = (required: string[]) => required.some((permission) => hasPermission(permission));
 
   useEffect(() => {
     let cancelled = false;
@@ -217,6 +280,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (savedToken && savedUser) {
         try {
           const parsedUser = JSON.parse(savedUser) as UserProfile;
+          if (savedToken.startsWith('mock-jwt-token-') && !ENABLE_DEMO_AUTH) {
+            throw new Error('Demo session is disabled outside local development.');
+          }
 
           if (savedToken.split('.').length === 3 && isJwtExpired(savedToken)) {
             if (savedRefreshToken) {
@@ -280,16 +346,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const detectRoleFromEmail = (email: string): UserRole => {
-    const lower = email.toLowerCase();
-    if (lower.includes('admin')) return 'admin';
-    if (lower.includes('recruiter') || lower.includes('@finstream') || lower.includes('@techcorp')) {
-      return 'recruiter';
+  useEffect(() => {
+    if (!token || token.startsWith('mock-jwt-token-')) return;
+    api.setToken(token);
+    const stored = localStorage.getItem('auth_user');
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored) as UserProfile;
+        setUser(parsed);
+      } catch {
+        // Keep the current profile while asking the backend to refresh it.
+      }
     }
-    return 'candidate';
-  };
+    refreshPermissions().catch((error) => {
+      console.warn('Could not refresh account permissions:', error);
+    });
+  }, [token]);
 
-  const login = async (email: string, _pass: string): Promise<{ success: boolean; role: UserRole }> => {
+  const login = async (email: string, pass: string): Promise<{ success: boolean; role: UserRole }> => {
     setIsLoading(true);
     const cleanEmail = email.trim();
     const normalizedEmail = cleanEmail.toLowerCase();
@@ -298,13 +372,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const authResult = await cognitoInitiateAuth('USER_PASSWORD_AUTH', {
         USERNAME: cleanEmail,
-        PASSWORD: _pass
+        PASSWORD: pass
       });
 
       if (authResult.IdToken) {
         const idToken = authResult.IdToken;
         const payload = decodeJwtPayload(idToken);
-        const role = resolveRoleFromCognitoPayload(payload, cleanEmail, detectRoleFromEmail);
+        const role = resolveRoleFromCognitoPayload(payload);
         const profile: UserProfile = {
           id: (payload?.sub as string) || `usr_${Date.now()}`,
           email: (payload?.email as string) || cleanEmail,
@@ -332,12 +406,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         return { success: true, role: profile.role };
       }
-    } catch {
-      // Fall back to local demo / locally registered account check below
+    } catch (err) {
+      if (!ENABLE_DEMO_AUTH) {
+        setIsLoading(false);
+        throw err;
+      }
     }
 
-    // 2. Fallback only for built-in DEMO_USERS or locally registered users
-    await new Promise((r) => setTimeout(r, 300));
+    if (!ENABLE_DEMO_AUTH || !DEMO_PASSWORD || pass !== DEMO_PASSWORD) {
+      setIsLoading(false);
+      throw new Error('Đăng nhập thất bại. Tài khoản demo chỉ khả dụng trong môi trường phát triển được bật rõ ràng.');
+    }
+
     const registry = getRegisteredUsersMap();
     const registeredUser = registry[normalizedEmail];
     const matchedDemo = Object.values(DEMO_USERS).find(
@@ -352,13 +432,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let profile: UserProfile;
 
     if (registeredUser && registeredUser.fullName) {
-      if (registeredUser.password && _pass) {
-        if (registeredUser.password !== _pass && _pass !== 'Candidate@12345' && _pass !== '123456') {
-          setIsLoading(false);
-          throw new Error('Mật khẩu không chính xác. Vui lòng kiểm tra lại hoặc sử dụng tính năng Quên mật khẩu.');
-        }
-      }
-
       profile = {
         ...registeredUser,
         email: cleanEmail
@@ -415,7 +488,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       saveUserToRegistry(registeredProfile);
       localStorage.setItem('pending_registration', JSON.stringify(registeredProfile));
-      sessionStorage.setItem('pending_auth_password', data.password);
 
       setIsLoading(false);
       return { success: true, email: cleanEmail };
@@ -436,7 +508,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const verifyOtp = async (email: string, otp: string): Promise<boolean> => {
     setIsLoading(true);
     const cleanEmail = email.trim();
-    const normalizedEmail = cleanEmail.toLowerCase();
     const cleanOtp = otp.trim();
 
     try {
@@ -459,50 +530,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       });
 
-      const pendingPassword =
-        sessionStorage.getItem('pending_auth_password') ||
-        getRegisteredUsersMap()[normalizedEmail]?.password ||
-        '';
-
-      if (pendingPassword) {
-        const authResult = await cognitoInitiateAuth('USER_PASSWORD_AUTH', {
-          USERNAME: cleanEmail,
-          PASSWORD: pendingPassword
-        });
-
-        if (authResult.IdToken) {
-          const idToken = authResult.IdToken;
-          const payload = decodeJwtPayload(idToken);
-          const role =
-            pendingProfile.role ||
-            resolveRoleFromCognitoPayload(payload, cleanEmail, detectRoleFromEmail);
-
-          const profile: UserProfile = {
-            id: (payload?.sub as string) || pendingProfile.id || `usr_${Date.now()}`,
-            email: (payload?.email as string) || cleanEmail,
-            fullName:
-              (payload?.name as string) ||
-              pendingProfile.fullName ||
-              formatDisplayName(cleanEmail),
-            role,
-            phone: pendingProfile.phone,
-            companyName: pendingProfile.companyName,
-            companyId: payload?.['custom:company_id'] as string | undefined,
-            createdAt: pendingProfile.createdAt || new Date().toISOString()
-          };
-
-          setUser(profile);
-          setToken(idToken);
-          api.setToken(idToken);
-          localStorage.setItem('auth_token', idToken);
-          if (authResult.RefreshToken) {
-            localStorage.setItem('auth_refresh_token', authResult.RefreshToken);
-          }
-          localStorage.setItem('auth_user', JSON.stringify(profile));
-          saveUserToRegistry(profile);
-        }
-      }
-
       localStorage.removeItem('pending_registration');
       sessionStorage.removeItem('pending_auth_password');
       setIsLoading(false);
@@ -513,44 +540,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const resetPassword = async (email: string, newPass: string): Promise<boolean> => {
-    setIsLoading(true);
-    await new Promise((r) => setTimeout(r, 450));
-
+  const requestPasswordReset = async (email: string): Promise<void> => {
     const cleanEmail = email.trim();
-    const normalizedEmail = cleanEmail.toLowerCase();
-    const registry = getRegisteredUsersMap();
-    const existing = registry[normalizedEmail];
+    await cognitoRequest('ForgotPassword', { ClientId: COGNITO_CLIENT_ID, Username: cleanEmail });
+  };
 
-    if (existing) {
-      saveUserToRegistry({ ...existing, email: cleanEmail }, newPass);
-    } else {
-      const role = detectRoleFromEmail(cleanEmail);
-      const newProfile: UserProfile = {
-        ...DEMO_USERS[role],
-        id: `usr_${Date.now()}`,
-        email: cleanEmail,
-        fullName: formatDisplayName(cleanEmail),
-        role
-      };
-      saveUserToRegistry(newProfile, newPass);
-    }
-
-    // Update session user if it matches the reset email
-    const savedUser = localStorage.getItem('auth_user');
-    if (savedUser) {
-      try {
-        const u = JSON.parse(savedUser) as UserProfile;
-        if (u.email.trim().toLowerCase() === normalizedEmail) {
-          localStorage.setItem('auth_user', JSON.stringify({ ...u, email: cleanEmail }));
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    setIsLoading(false);
-    return true;
+  const confirmPasswordReset = async (email: string, code: string, newPassword: string): Promise<void> => {
+    const cleanEmail = email.trim();
+    await cognitoRequest('ConfirmForgotPassword', {
+      ClientId: COGNITO_CLIENT_ID,
+      Username: cleanEmail,
+      ConfirmationCode: code.trim(),
+      Password: newPassword
+    });
   };
 
   const logout = () => {
@@ -566,6 +568,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const switchRole = (newRole: UserRole) => {
+    if (!ENABLE_DEMO_AUTH) return;
     const demo = DEMO_USERS[newRole];
     setUser(demo);
     const mockToken = `mock-jwt-token-${newRole}-${Date.now()}`;
@@ -610,10 +613,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         register,
         verifyOtp,
         resendOtp,
-        resetPassword,
+        requestPasswordReset,
+        confirmPasswordReset,
         logout,
         switchRole,
-        loginWithFederatedTokens
+        loginWithFederatedTokens,
+        hasPermission,
+        hasAnyPermission,
+        refreshPermissions,
+        logoutAllDevices
       }}
     >
       {children}

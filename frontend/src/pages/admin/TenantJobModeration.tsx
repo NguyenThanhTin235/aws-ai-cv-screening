@@ -8,6 +8,7 @@ import {
   formatJobLevel,
   formatWorkplaceType
 } from '../../utils/viLabels';
+import { AdminPageHeader } from '../../components/admin/AdminPageHeader';
 
 type ModerationFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'SUSPENDED';
 
@@ -216,7 +217,8 @@ export const TenantJobModeration: React.FC = () => {
   };
 
   return (
-    <div>
+    <div className="rbac-page">
+      <AdminPageHeader title="Kiểm duyệt nội dung" subtitle="Rà soát tin tuyển dụng và doanh nghiệp trước khi hiển thị trên CloudJob." breadcrumbs={['Quản trị', 'Kiểm duyệt nội dung', activeTab === 'jobs' ? 'Tin tuyển dụng' : 'Doanh nghiệp']} actions={<button className="ad-btn" type="button" onClick={() => void loadData()} disabled={loading}>Làm mới</button>} />
       {/* KPI Summary Strip */}
       <div className="ad-stats-grid" style={{ marginBottom: '18px' }}>
         <div className="ad-card">
@@ -344,7 +346,7 @@ export const TenantJobModeration: React.FC = () => {
               setSearch(e.target.value);
               setCurrentPage(1);
             }}
-            style={{ minWidth: '260px' }}
+            style={{ minWidth: 0, width: 'min(280px, 100%)', flex: '1 1 220px' }}
           />
           <button type="button" className="ad-btn" onClick={loadData}>
             Làm mới

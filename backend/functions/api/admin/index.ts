@@ -21,15 +21,23 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
-import { requireAuth, assertRole, AuthError } from '../../../shared/tenant-guard.js';
+import { requireActiveAuth, assertPermission, AuthError } from '../../../shared/tenant-guard.js';
+import type { Permission } from '../../../shared/rbac/permissions.js';
 import { logInfo } from '../../../shared/logger.js';
 import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
+import { withMonitoringCache } from '../../../shared/monitoring/cache.js';
+import { writeOpsAuditLog } from '../../../shared/monitoring/ops-audit.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const CV_QUEUE_URL = process.env.CV_QUEUE_URL || '';
 const CV_QUEUE_ARN = process.env.CV_QUEUE_ARN || '';
 const CV_DLQ_URL = process.env.CV_DLQ_URL || '';
 const CV_DLQ_ARN = process.env.CV_DLQ_ARN || '';
+const NOTIFICATION_QUEUE_URL = process.env.NOTIFICATION_QUEUE_URL || '';
+const NOTIFICATION_QUEUE_ARN = process.env.NOTIFICATION_QUEUE_ARN || '';
+const NOTIFICATION_DLQ_URL = process.env.NOTIFICATION_DLQ_URL || '';
+const NOTIFICATION_DLQ_ARN = process.env.NOTIFICATION_DLQ_ARN || '';
+const NOTIFICATION_DLQ_NAME = process.env.NOTIFICATION_DLQ_NAME || '';
 const STATE_MACHINE_ARN = process.env.STATE_MACHINE_ARN || '';
 const DSR_ANONYMIZE_FUNCTION_NAME = process.env.DSR_ANONYMIZE_FUNCTION_NAME || '';
 const PROJECT_NAME = process.env.PROJECT_NAME || 'cv-portal';
@@ -151,6 +159,38 @@ function mergeSiteConfig(item?: Record<string, unknown>) {
   };
 }
 
+export function classifyDlqMessage(body: string): {
+  applicationId?: string;
+  s3Key?: string;
+  documentId?: string;
+  errorCategory: 'OCR_ERROR' | 'BEDROCK_THROTTLE' | 'TIMEOUT' | 'INVALID_PAYLOAD' | 'NOTIFICATION_ERROR' | 'UNKNOWN';
+  errorSummary: string;
+} {
+  let parsed: Record<string, unknown> = {};
+  let malformed = false;
+  try {
+    const value: unknown = JSON.parse(body);
+    if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+    else malformed = true;
+  } catch {
+    malformed = true;
+  }
+  const text = `${body} ${String(parsed.error || '')} ${String(parsed.failureReason || '')} ${String(parsed.errorName || '')}`.toLowerCase();
+  const errorCategory = /throttl|rate.?limit/.test(text) ? 'BEDROCK_THROTTLE'
+    : /timeout|timed.?out/.test(text) ? 'TIMEOUT'
+    : /textract|ocr|unsupporteddocument|invalid pdf/.test(text) ? 'OCR_ERROR'
+    : /notification|ses|websocket/.test(text) ? 'NOTIFICATION_ERROR'
+    : malformed ? 'INVALID_PAYLOAD' : 'UNKNOWN';
+  const summary = String(parsed.error || parsed.failureReason || parsed.errorMessage || parsed.cause || 'Không có mô tả lỗi trong payload.');
+  return {
+    applicationId: typeof parsed.applicationId === 'string' ? parsed.applicationId : undefined,
+    s3Key: typeof parsed.s3Key === 'string' ? parsed.s3Key : undefined,
+    documentId: typeof parsed.documentId === 'string' ? parsed.documentId : undefined,
+    errorCategory,
+    errorSummary: summary.slice(0, 500)
+  };
+}
+
 export interface AdminDeps {
   docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
   sqsClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
@@ -162,6 +202,12 @@ export interface AdminDeps {
   cvQueueArn?: string;
   cvDlqUrl?: string;
   cvDlqArn?: string;
+  notificationQueueUrl?: string;
+  notificationQueueArn?: string;
+  notificationDlqUrl?: string;
+  notificationDlqArn?: string;
+  notificationQueueName?: string;
+  notificationDlqName?: string;
   stateMachineArn?: string;
   dsrFunctionName?: string;
 }
@@ -182,6 +228,11 @@ export async function handleAdmin(
   const cvQueueArn = deps.cvQueueArn ?? CV_QUEUE_ARN;
   const cvDlqUrl = deps.cvDlqUrl ?? CV_DLQ_URL;
   const cvDlqArn = deps.cvDlqArn ?? CV_DLQ_ARN;
+  const notificationQueueUrl = deps.notificationQueueUrl ?? NOTIFICATION_QUEUE_URL;
+  const notificationQueueArn = deps.notificationQueueArn ?? NOTIFICATION_QUEUE_ARN;
+  const notificationDlqUrl = deps.notificationDlqUrl ?? NOTIFICATION_DLQ_URL;
+  const notificationDlqArn = deps.notificationDlqArn ?? NOTIFICATION_DLQ_ARN;
+  const notificationDlqName = deps.notificationDlqName ?? NOTIFICATION_DLQ_NAME;
   const stateMachineArn = deps.stateMachineArn ?? STATE_MACHINE_ARN;
   const dsrFunctionName = deps.dsrFunctionName ?? DSR_ANONYMIZE_FUNCTION_NAME;
 
@@ -287,112 +338,124 @@ export async function handleAdmin(
       return successResponse(normalizeArticle(found));
     }
 
-    const user = requireAuth(event);
-    assertRole(user, ['admin']);
+    const user = await requireActiveAuth(event, ddb, tableName);
+    if (path.includes('/admin/')) {
+      let required: Permission | Permission[] | undefined;
+      if (path.endsWith('/admin/overview')) required = 'ops:overview';
+      else if (path.includes('/admin/moderation/')) {
+        required = method === 'GET' && path.endsWith('/admin/moderation/jobs')
+          ? ['moderation:jobs', 'moderation:companies']
+          : 'moderation:jobs';
+      } else if (path.includes('/admin/dlq/')) required = 'ops:dlq';
+      else if (path.includes('/admin/dsr-requests')) {
+        required = method === 'GET' ? 'dsr:read' : 'dsr:approve';
+      } else if (path.endsWith('/admin/system/site-config')) required = 'system:site_config';
+      else if (path.includes('/admin/system/cms/')) required = 'cms:manage';
+      if (!required) throw new AuthError('Không có quyền truy cập chức năng quản trị này.', 403, 'FORBIDDEN');
+      assertPermission(user, required);
+    }
 
     // 1. GET /api/v1/admin/overview
     if (method === 'GET' && path.endsWith('/admin/overview')) {
-      const items: Array<Record<string, unknown>> = [];
-      let exclusiveStartKey: Record<string, unknown> | undefined;
-      do {
-        const scanRes = await ddb.send(
-          new ScanCommand({
-            TableName: tableName,
-            ProjectionExpression: 'entityType, #st, aiStatus, matchLevel, moderationStatus',
-            ExpressionAttributeNames: { '#st': 'status' },
-            ExclusiveStartKey: exclusiveStartKey
-          })
-        );
-        if (Array.isArray(scanRes.Items)) {
-          items.push(...(scanRes.Items as Array<Record<string, unknown>>));
+      const range = event.queryStringParameters?.range || '24h';
+      const knownRanges = new Set(['1h', '6h', '24h', '7d', '30d']);
+      if (!knownRanges.has(range)) return errorResponse('BAD_REQUEST', 'Khoảng thời gian không hợp lệ.', 400);
+
+      const countCache = await withMonitoringCache({
+        ddb,
+        tableName,
+        cacheKey: 'overview:counts',
+        ttlSeconds: 60,
+        fetcher: async () => {
+          const items: Array<Record<string, unknown>> = [];
+          let exclusiveStartKey: Record<string, unknown> | undefined;
+          do {
+            const scanRes = await ddb.send(new ScanCommand({
+              TableName: tableName,
+              ProjectionExpression: 'entityType, #st, aiStatus, matchLevel, moderationStatus',
+              ExpressionAttributeNames: { '#st': 'status' },
+              ExclusiveStartKey: exclusiveStartKey
+            }));
+            if (Array.isArray(scanRes.Items)) items.push(...(scanRes.Items as Array<Record<string, unknown>>));
+            exclusiveStartKey = scanRes.LastEvaluatedKey as Record<string, unknown> | undefined;
+          } while (exclusiveStartKey);
+          const jobs = items.filter((i) => i.entityType === 'JOB');
+          const companies = items.filter((i) => i.entityType === 'COMPANY');
+          const apps = items.filter((i) => i.entityType === 'APPLICATION');
+          const dsrReqs = items.filter((i) => i.entityType === 'DSR_REQUEST');
+          return {
+            totalJobs: jobs.length,
+            openJobs: jobs.filter((j) => j.status === 'OPEN').length,
+            suspendedJobs: jobs.filter((j) => j.moderationStatus === 'SUSPENDED').length,
+            totalCompanies: companies.length,
+            totalApplications: apps.length,
+            aiCompleted: apps.filter((a) => a.aiStatus === 'COMPLETED').length,
+            strongMatches: apps.filter((a) => a.matchLevel === 'STRONG_MATCH').length,
+            needsManualReview: apps.filter((a) => a.aiStatus === 'NEEDS_MANUAL_REVIEW').length,
+            pendingDsrRequests: dsrReqs.filter((d) => d.status === 'PENDING_APPROVAL').length
+          };
         }
-        exclusiveStartKey = scanRes.LastEvaluatedKey as Record<string, unknown> | undefined;
-      } while (exclusiveStartKey);
+      });
 
-      const jobs = items.filter((i) => i.entityType === 'JOB');
-      const companies = items.filter((i) => i.entityType === 'COMPANY');
-      const apps = items.filter((i) => i.entityType === 'APPLICATION');
-      const dsrReqs = items.filter((i) => i.entityType === 'DSR_REQUEST');
-
-      const [queueAttr, dlqAttr, sfnList, alarmsRes] = await Promise.all([
-        cvQueueUrl
-          ? sqs
-              .send(
-                new GetQueueAttributesCommand({
-                  QueueUrl: cvQueueUrl,
-                  AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible']
-                })
-              )
-              .catch(() => ({ Attributes: {} }))
-          : Promise.resolve({ Attributes: {} }),
-        cvDlqUrl
-          ? sqs
-              .send(
-                new GetQueueAttributesCommand({
-                  QueueUrl: cvDlqUrl,
-                  AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible']
-                })
-              )
-              .catch(() => ({ Attributes: {} }))
-          : Promise.resolve({ Attributes: {} }),
-        stateMachineArn
-          ? sfn
-              .send(new ListExecutionsCommand({ stateMachineArn, maxResults: 10 }))
-              .catch(() => ({ executions: [] }))
-          : Promise.resolve({ executions: [] }),
-        cw.send(
-          new DescribeAlarmsCommand({
-            AlarmNames: [
-              `${PROJECT_NAME}-${STAGE}-dlq-not-empty`,
-              `${PROJECT_NAME}-${STAGE}-sfn-executions-failed`,
-              `${PROJECT_NAME}-${STAGE}-api-5xx-spike`
-            ]
-          })
-        ).catch(() => ({ MetricAlarms: [] }))
+      const getQueueAttributes = (url: string) => url
+        ? sqs.send(new GetQueueAttributesCommand({
+            QueueUrl: url,
+            AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible']
+          })).catch(() => ({ Attributes: {} }))
+        : Promise.resolve({ Attributes: {} });
+      const [cvQueueRes, cvDlqRes, notificationQueueRes, notificationDlqRes, sfnList, alarmsRes, finopsRes] = await Promise.all([
+        getQueueAttributes(cvQueueUrl),
+        getQueueAttributes(cvDlqUrl),
+        getQueueAttributes(notificationQueueUrl),
+        getQueueAttributes(notificationDlqUrl),
+        stateMachineArn ? sfn.send(new ListExecutionsCommand({ stateMachineArn, maxResults: 10 })).catch(() => ({ executions: [] })) : Promise.resolve({ executions: [] }),
+        cw.send(new DescribeAlarmsCommand({ AlarmNamePrefix: `${PROJECT_NAME}-${STAGE}-` })).catch(() => ({ MetricAlarms: [] })),
+        ddb.send(new GetCommand({ TableName: tableName, Key: { PK: 'CACHE#MONITORING', SK: 'finops:summary' } })).catch(() => ({}))
       ]);
 
-      const qAttrs = (queueAttr as { Attributes?: Record<string, string> }).Attributes || {};
-      const dlqAttrs = (dlqAttr as { Attributes?: Record<string, string> }).Attributes || {};
-      const executions = ((sfnList as { executions?: Array<Record<string, unknown>> }).executions || []).map(
-        (ex) => ({
-          name: ex.name,
-          status: ex.status,
-          startDate: ex.startDate,
-          stopDate: ex.stopDate
-        })
-      );
-      const alarms = ((alarmsRes as { MetricAlarms?: Array<Record<string, unknown>> }).MetricAlarms || []).map(
-        (al) => ({
-          alarmName: al.AlarmName,
-          stateValue: al.StateValue,
-          stateReason: al.StateReason
-        })
-      );
+      const attrs = (res: unknown) => (res as { Attributes?: Record<string, string> }).Attributes || {};
+      const cvAttrs = attrs(cvQueueRes);
+      const cvDlqAttrs = attrs(cvDlqRes);
+      const notificationAttrs = attrs(notificationQueueRes);
+      const notificationDlqAttrs = attrs(notificationDlqRes);
+      const executions = ((sfnList as { executions?: Array<Record<string, unknown>> }).executions || []).map((ex) => ({
+        name: ex.name, status: ex.status, startDate: ex.startDate, stopDate: ex.stopDate
+      }));
+      const alarmRecords = (alarmsRes as { MetricAlarms?: Array<Record<string, unknown>> }).MetricAlarms || [];
+      const alarms = alarmRecords.map((al) => ({
+        alarmName: al.AlarmName, stateValue: al.StateValue, stateReason: al.StateReason,
+        stateUpdatedTimestamp: al.StateUpdatedTimestamp
+      }));
+      const activeAlarms = alarmRecords.filter((alarm) => alarm.StateValue === 'ALARM').length;
+      const dlqVisible = Number(cvDlqAttrs.ApproximateNumberOfMessages || 0) + Number(notificationDlqAttrs.ApproximateNumberOfMessages || 0);
+      const systemStatus = dlqVisible > 0 && activeAlarms > 0 ? 'CRITICAL' : activeAlarms > 0 || dlqVisible > 0 ? 'DEGRADED' : 'HEALTHY';
+      const finopsItem = (finopsRes as { Item?: Record<string, unknown> }).Item;
+      const finops = finopsItem?.payload as Record<string, unknown> | undefined;
+      const fallbackBudget = Number(process.env.AWS_MONTHLY_BUDGET_USD || 0);
 
       return successResponse({
-        counts: {
-          totalJobs: jobs.length,
-          openJobs: jobs.filter((j) => j.status === 'OPEN').length,
-          suspendedJobs: jobs.filter((j) => j.moderationStatus === 'SUSPENDED').length,
-          totalCompanies: companies.length,
-          totalApplications: apps.length,
-          aiCompleted: apps.filter((a) => a.aiStatus === 'COMPLETED').length,
-          strongMatches: apps.filter((a) => a.matchLevel === 'STRONG_MATCH').length,
-          needsManualReview: apps.filter((a) => a.aiStatus === 'NEEDS_MANUAL_REVIEW').length,
-          pendingDsrRequests: dsrReqs.filter((d) => d.status === 'PENDING_APPROVAL').length
-        },
+        systemStatus,
+        range,
+        counts: countCache.data,
         queues: {
-          cvQueueVisible: Number(qAttrs.ApproximateNumberOfMessages || 0),
-          cvQueueInFlight: Number(qAttrs.ApproximateNumberOfMessagesNotVisible || 0),
-          dlqVisible: Number(dlqAttrs.ApproximateNumberOfMessages || 0)
+          cvQueueVisible: Number(cvAttrs.ApproximateNumberOfMessages || 0),
+          cvQueueInFlight: Number(cvAttrs.ApproximateNumberOfMessagesNotVisible || 0),
+          dlqVisible: Number(cvDlqAttrs.ApproximateNumberOfMessages || 0),
+          notificationQueueVisible: Number(notificationAttrs.ApproximateNumberOfMessages || 0),
+          notificationDlqVisible: Number(notificationDlqAttrs.ApproximateNumberOfMessages || 0)
         },
         recentExecutions: executions,
         alarms,
-        finops: {
-          monthlyBudgetUsd: 10.0,
-          architectureMode: 'Pure Serverless (Zero-VPC / Zero-Cost Network)',
-          networkSavingsMonthlyUsd: 147.6
-        }
+        finops: finops || {
+          monthlyBudgetUsd: fallbackBudget,
+          architectureMode: 'Pure Serverless (Zero-VPC)',
+          networkSavingsMonthlyUsd: 0,
+          isEstimated: true,
+          cachedAt: null
+        },
+        cachedAt: countCache.cachedAt,
+        stale: countCache.stale,
+        warnings: countCache.warning ? [countCache.warning] : []
       });
     }
 
@@ -500,137 +563,163 @@ export async function handleAdmin(
 
     // 4. GET /api/v1/admin/dlq/messages
     if (method === 'GET' && path.endsWith('/admin/dlq/messages')) {
-      if (!cvDlqUrl) {
-        return successResponse({ approximateCount: 0, messages: [] });
-      }
+      const queueKey = event.queryStringParameters?.queue === 'notification' ? 'notification' : 'cv';
+      const selectedDlqUrl = queueKey === 'notification' ? notificationDlqUrl : cvDlqUrl;
+      const selectedDlqName = queueKey === 'notification'
+        ? (notificationDlqName || selectedDlqUrl.split('/').pop() || 'notification-dlq')
+        : (cvDlqUrl.split('/').pop() || 'cv-dlq');
+      if (!selectedDlqUrl) return successResponse({ queueKey, queueName: selectedDlqName, approximateCount: 0, inFlightCount: 0, visibilityTimeoutSec: 30, messages: [] });
       const [attrRes, recvRes] = await Promise.all([
-        sqs.send(
-          new GetQueueAttributesCommand({
-            QueueUrl: cvDlqUrl,
-            AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible']
-          })
-        ),
-        sqs.send(
-          new ReceiveMessageCommand({
-            QueueUrl: cvDlqUrl,
-            MaxNumberOfMessages: 10,
-            VisibilityTimeout: 5,
-            WaitTimeSeconds: 0,
-            MessageSystemAttributeNames: ['All']
-          })
-        )
+        sqs.send(new GetQueueAttributesCommand({
+          QueueUrl: selectedDlqUrl,
+          AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible']
+        })),
+        sqs.send(new ReceiveMessageCommand({
+          QueueUrl: selectedDlqUrl,
+          MaxNumberOfMessages: 10,
+          VisibilityTimeout: 30,
+          WaitTimeSeconds: 0,
+          MessageSystemAttributeNames: ['All'],
+          MessageAttributeNames: ['All']
+        }))
       ]);
-
       const attrs = (attrRes.Attributes as Record<string, string>) || {};
-      const msgs = ((recvRes.Messages as Array<Record<string, unknown>>) || []).map((m) => ({
-        messageId: m.MessageId,
-        receiptHandle: m.ReceiptHandle,
-        body: m.Body,
-        attributes: m.Attributes || {}
-      }));
-
+      const msgs = ((recvRes.Messages as Array<Record<string, unknown>>) || []).map((m) => {
+        const bodyText = String(m.Body || '');
+        const messageAttributes = {
+          ...((m.Attributes as Record<string, string>) || {}),
+          ...((m.MessageAttributes as Record<string, unknown>) || {})
+        };
+        return {
+          messageId: m.MessageId,
+          receiptHandle: m.ReceiptHandle,
+          body: bodyText,
+          attributes: messageAttributes,
+          parsed: { ...classifyDlqMessage(bodyText), sentTimestamp: messageAttributes.SentTimestamp || null }
+        };
+      });
       return successResponse({
+        queueKey,
+        queueName: selectedDlqName,
         approximateCount: Number(attrs.ApproximateNumberOfMessages || 0),
         inFlightCount: Number(attrs.ApproximateNumberOfMessagesNotVisible || 0),
+        visibilityTimeoutSec: 30,
         messages: msgs
       });
     }
 
     // 5. POST /api/v1/admin/dlq/redrive
     if (method === 'POST' && path.endsWith('/admin/dlq/redrive')) {
-      if (!cvDlqUrl || !cvQueueUrl) {
-        return errorResponse('BAD_REQUEST', 'Chưa cấu hình hàng đợi SQS DLQ', 400);
-      }
-
       const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
-      if (body.mode === 'ALL') {
-        if (cvDlqArn && cvQueueArn) {
-          try {
-            const taskRes = await sqs.send(
-              new StartMessageMoveTaskCommand({
-                SourceArn: cvDlqArn,
-                DestinationArn: cvQueueArn
-              })
-            );
-            logInfo('ADMIN_DLQ_BULK_REDRIVE_STARTED', {
-              userId: user.userId,
-              taskHandle: taskRes.TaskHandle
-            });
-            return successResponse({
-              mode: 'ALL',
-              taskHandle: taskRes.TaskHandle,
-              message: 'Đã kích hoạt Redrive toàn bộ hàng đợi DLQ về hàng đợi xử lý chính.'
-            });
-          } catch (err) {
-            logInfo('ADMIN_DLQ_MOVE_TASK_FALLBACK', {
-              userId: user.userId,
-              reason: err instanceof Error ? err.message : String(err)
-            });
-          }
-        }
+      const queueKey = body.queue === 'notification' ? 'notification' : 'cv';
+      const sourceDlqUrl = queueKey === 'notification' ? notificationDlqUrl : cvDlqUrl;
+      const targetQueueUrl = queueKey === 'notification' ? notificationQueueUrl : cvQueueUrl;
+      const sourceDlqArn = queueKey === 'notification' ? notificationDlqArn : cvDlqArn;
+      if (!sourceDlqUrl || !targetQueueUrl) return errorResponse('BAD_REQUEST', 'Chưa cấu hình hàng đợi SQS đã chọn.', 400);
 
-        // Fallback batch loop if StartMessageMoveTask is unavailable or mocked
-        let moved = 0;
-        for (let i = 0; i < 5; i++) {
-          const recv = await sqs.send(
-            new ReceiveMessageCommand({
-              QueueUrl: cvDlqUrl,
-              MaxNumberOfMessages: 10,
-              VisibilityTimeout: 10
-            })
-          );
-          const batch = (recv.Messages as Array<{ ReceiptHandle?: string; Body?: string }>) || [];
-          if (batch.length === 0) break;
-          for (const msg of batch) {
-            if (!msg.Body || !msg.ReceiptHandle) continue;
-            await sqs.send(new SendMessageCommand({ QueueUrl: cvQueueUrl, MessageBody: msg.Body }));
-            await sqs.send(
-              new DeleteMessageCommand({ QueueUrl: cvDlqUrl, ReceiptHandle: msg.ReceiptHandle })
-            );
-            moved += 1;
+      if (body.mode === 'ALL') {
+        assertPermission(user, 'ops:dlq_destructive');
+        const reason = String(body.reason || '').trim();
+        if (!reason) return errorResponse('BAD_REQUEST', 'Vui lòng nhập lý do xử lý hàng loạt.', 400);
+        let taskHandle: unknown;
+        let movedCount: number | undefined;
+        if (sourceDlqArn) {
+          try {
+            const taskRes = await sqs.send(new StartMessageMoveTaskCommand({ SourceArn: sourceDlqArn, DestinationArn: queueKey === 'notification' ? notificationQueueArn : cvQueueArn }));
+            taskHandle = taskRes.TaskHandle;
+          } catch (err) {
+            logInfo('ADMIN_DLQ_MOVE_TASK_FALLBACK', { userId: user.userId, reason: err instanceof Error ? err.message : String(err) });
           }
         }
-        return successResponse({
-          mode: 'ALL',
-          movedCount: moved,
-          message: `Đã Redrive ${moved} thông điệp từ DLQ về hàng đợi xử lý chính.`
+        if (!taskHandle) {
+          movedCount = 0;
+          for (let i = 0; i < 5; i++) {
+            const recv = await sqs.send(new ReceiveMessageCommand({ QueueUrl: sourceDlqUrl, MaxNumberOfMessages: 10, VisibilityTimeout: 30 }));
+            const batch = (recv.Messages as Array<{ ReceiptHandle?: string; Body?: string }>) || [];
+            if (batch.length === 0) break;
+            for (const msg of batch) {
+              if (!msg.Body || !msg.ReceiptHandle) continue;
+              await sqs.send(new SendMessageCommand({ QueueUrl: targetQueueUrl, MessageBody: msg.Body }));
+              await sqs.send(new DeleteMessageCommand({ QueueUrl: sourceDlqUrl, ReceiptHandle: msg.ReceiptHandle }));
+              movedCount += 1;
+            }
+          }
+        }
+        const audit = await writeOpsAuditLog(ddb, tableName, {
+          actorId: user.userId, actorEmail: user.email, actorRole: user.platformRole,
+          action: 'DLQ_REDRIVE_ALL', target: `${queueKey}:${sourceDlqUrl}`, reason,
+          result: taskHandle ? 'STARTED' : 'COMPLETED', details: { queueKey, taskHandle, movedCount }
         });
+        return successResponse({ mode: 'ALL', queueKey, taskHandle, movedCount, auditId: audit.auditId, message: 'Đã bắt đầu xử lý lại hàng đợi lỗi.' });
       }
 
       const receiptHandle = String(body.receiptHandle || '');
       const msgBody = String(body.body || '');
-      if (!receiptHandle || !msgBody) {
-        return errorResponse('BAD_REQUEST', 'Thiếu receiptHandle hoặc body để Redrive', 400);
+      const messageId = String(body.messageId || '');
+      if (!receiptHandle || !msgBody) return errorResponse('BAD_REQUEST', 'Thiếu receiptHandle hoặc body để Redrive.', 400);
+      const reason = String(body.reason || 'Xử lý lại thông điệp DLQ').trim();
+      let lockKey: string | undefined;
+      if (messageId) {
+        lockKey = `MSG#${queueKey}#${messageId}`;
+        try {
+          await ddb.send(new PutCommand({
+            TableName: tableName,
+            Item: { PK: 'LOCK#DLQ_REDRIVE', SK: lockKey, expire_at: Math.floor(Date.now() / 1000) + 300, actorId: user.userId },
+            ConditionExpression: 'attribute_not_exists(PK) OR expire_at < :now',
+            ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) }
+          }));
+        } catch (err) {
+          if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return errorResponse('CONFLICT', 'Thông điệp này đang được quản trị viên khác xử lý.', 409);
+          throw err;
+        }
       }
-
-      await sqs.send(new SendMessageCommand({ QueueUrl: cvQueueUrl, MessageBody: msgBody }));
-      await sqs.send(new DeleteMessageCommand({ QueueUrl: cvDlqUrl, ReceiptHandle: receiptHandle }));
-
-      logInfo('ADMIN_DLQ_SINGLE_REDRIVE', { userId: user.userId });
-      return successResponse({
-        mode: 'SINGLE',
-        movedCount: 1,
-        message: 'Đã chuyển thông điệp về hàng đợi xử lý chính thành công.'
+      try {
+        await sqs.send(new SendMessageCommand({ QueueUrl: targetQueueUrl, MessageBody: msgBody }));
+        await sqs.send(new DeleteMessageCommand({ QueueUrl: sourceDlqUrl, ReceiptHandle: receiptHandle }));
+      } catch (err) {
+        if (lockKey) await ddb.send(new DeleteCommand({ TableName: tableName, Key: { PK: 'LOCK#DLQ_REDRIVE', SK: lockKey } })).catch(() => undefined);
+        throw err;
+      }
+      const audit = await writeOpsAuditLog(ddb, tableName, {
+        actorId: user.userId, actorEmail: user.email, actorRole: user.platformRole,
+        action: 'DLQ_REDRIVE_SINGLE', target: `${queueKey}:${messageId || 'message'}`, reason, result: 'COMPLETED',
+        details: { queueKey, messageId }
       });
+      logInfo('ADMIN_DLQ_SINGLE_REDRIVE', { userId: user.userId, queueKey, messageId });
+      return successResponse({ mode: 'SINGLE', queueKey, movedCount: 1, auditId: audit.auditId, message: 'Đã chuyển thông điệp về hàng đợi xử lý chính thành công.' });
     }
 
     // 6. DELETE /api/v1/admin/dlq/messages
     if (method === 'DELETE' && path.endsWith('/admin/dlq/messages')) {
-      if (!cvDlqUrl) {
-        return errorResponse('BAD_REQUEST', 'Chưa cấu hình hàng đợi SQS DLQ', 400);
-      }
       const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+      const queueKey = body.queue === 'notification' ? 'notification' : 'cv';
+      const selectedDlqUrl = queueKey === 'notification' ? notificationDlqUrl : cvDlqUrl;
+      const selectedDlqName = queueKey === 'notification'
+        ? (notificationDlqName || selectedDlqUrl.split('/').pop() || 'notification-dlq')
+        : (selectedDlqUrl.split('/').pop() || 'cv-dlq');
+      if (!selectedDlqUrl) return errorResponse('BAD_REQUEST', 'Chưa cấu hình hàng đợi SQS DLQ đã chọn.', 400);
       if (body.purgeAll === true) {
-        await sqs.send(new PurgeQueueCommand({ QueueUrl: cvDlqUrl }));
-        logInfo('ADMIN_DLQ_PURGED', { userId: user.userId });
-        return successResponse({ purged: true });
+        assertPermission(user, 'ops:dlq_destructive');
+        const reason = String(body.reason || '').trim();
+        if (!reason) return errorResponse('BAD_REQUEST', 'Vui lòng nhập lý do xóa sạch hàng đợi.', 400);
+        if (String(body.confirmQueueName || '') !== selectedDlqName) return errorResponse('BAD_REQUEST', 'Tên hàng đợi xác nhận không khớp.', 400);
+        await sqs.send(new PurgeQueueCommand({ QueueUrl: selectedDlqUrl }));
+        const audit = await writeOpsAuditLog(ddb, tableName, {
+          actorId: user.userId, actorEmail: user.email, actorRole: user.platformRole,
+          action: 'DLQ_PURGE', target: `${queueKey}:${selectedDlqName}`, reason, result: 'COMPLETED', details: { queueKey }
+        });
+        return successResponse({ purged: true, queueKey, auditId: audit.auditId });
       }
       const receiptHandle = String(body.receiptHandle || '');
-      if (!receiptHandle) {
-        return errorResponse('BAD_REQUEST', 'Thiếu receiptHandle để xóa thông điệp', 400);
-      }
-      await sqs.send(new DeleteMessageCommand({ QueueUrl: cvDlqUrl, ReceiptHandle: receiptHandle }));
-      return successResponse({ deleted: true });
+      if (!receiptHandle) return errorResponse('BAD_REQUEST', 'Thiếu receiptHandle để xóa thông điệp.', 400);
+      await sqs.send(new DeleteMessageCommand({ QueueUrl: selectedDlqUrl, ReceiptHandle: receiptHandle }));
+      const audit = await writeOpsAuditLog(ddb, tableName, {
+        actorId: user.userId, actorEmail: user.email, actorRole: user.platformRole,
+        action: 'DLQ_DELETE', target: `${queueKey}:${String(body.messageId || 'message')}`,
+        reason: String(body.reason || 'Xóa thông điệp DLQ').trim(), result: 'COMPLETED',
+        details: { queueKey, messageId: body.messageId }
+      });
+      return successResponse({ deleted: true, queueKey, auditId: audit.auditId });
     }
 
     // 7. GET /api/v1/admin/dsr-requests

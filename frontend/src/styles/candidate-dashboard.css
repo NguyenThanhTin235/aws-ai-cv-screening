@@ -1036,14 +1036,18 @@
 
 /* Responsive adjustments */
 @media (max-width: 960px) {
+  .cd-wrapper {
+    padding: 24px 16px 48px;
+  }
   .cd-container {
     grid-template-columns: 1fr;
+    gap: 18px;
   }
   .cd-sidebar {
     position: static;
   }
   .cd-metrics-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .cd-form-grid {
     grid-template-columns: 1fr;
@@ -1051,10 +1055,70 @@
   .cd-form-group.full-width {
     grid-column: span 1;
   }
+  .cd-content,
+  .cd-panel {
+    min-width: 0;
+  }
 }
 
 @media (max-width: 640px) {
+  .cd-wrapper {
+    padding: 16px 12px 36px;
+  }
+  .cd-container {
+    gap: 14px;
+  }
   .cd-metrics-grid {
     grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .cd-panel,
+  .cd-profile-card,
+  .cd-match-card,
+  .cd-applied-card,
+  .cd-saved-card {
+    padding: 16px;
+    border-radius: 10px;
+  }
+  .cd-panel-header {
+    align-items: flex-start;
+  }
+  .cd-panel-actions,
+  .cd-applied-actions {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+  .cd-nav-group-header {
+    padding: 14px 16px;
+  }
+  .cd-nav-item {
+    min-width: 0;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+  .cd-applied-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .cd-applied-logo-box {
+    width: 60px;
+    height: 60px;
+  }
+  .cd-applied-status-info,
+  .cd-saved-info {
+    min-width: 0;
+  }
+  .cd-match-top {
+    flex-wrap: wrap;
+  }
+  .cd-pagination-bar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .cd-pagination-controls {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 }

@@ -1,13 +1,19 @@
 import * as cdk from 'aws-cdk-lib';
+import * as path from 'path';
 import { Construct } from 'constructs';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { EnvironmentConfig } from '../../config/environment';
 
 export interface AuthAndEdgeStackProps extends cdk.StackProps {
   config: EnvironmentConfig;
+  mainTable?: dynamodb.ITable;
+  encryptionKey?: kms.IKey;
 }
 
 export class AuthAndEdgeStack extends cdk.Stack {
@@ -16,6 +22,9 @@ export class AuthAndEdgeStack extends cdk.Stack {
   public readonly candidateGroup: cognito.CfnUserPoolGroup;
   public readonly recruiterGroup: cognito.CfnUserPoolGroup;
   public readonly adminGroup: cognito.CfnUserPoolGroup;
+  public readonly superAdminGroup: cognito.CfnUserPoolGroup;
+  public readonly opsAdminGroup: cognito.CfnUserPoolGroup;
+  public readonly moderatorGroup: cognito.CfnUserPoolGroup;
   public readonly webAclArn?: string;
 
   constructor(scope: Construct, id: string, props: AuthAndEdgeStackProps) {
@@ -34,7 +43,11 @@ export class AuthAndEdgeStack extends cdk.Stack {
         fullname: { required: false, mutable: true }
       },
       customAttributes: {
-        company_id: new cognito.StringAttribute({ mutable: true })
+        company_id: new cognito.StringAttribute({ mutable: true }),
+        platform_role: new cognito.StringAttribute({ mutable: true }),
+        company_role: new cognito.StringAttribute({ mutable: true }),
+        account_status: new cognito.StringAttribute({ mutable: true }),
+        token_version: new cognito.NumberAttribute({ mutable: true })
       },
       passwordPolicy: {
         minLength: 8,
@@ -48,58 +61,79 @@ export class AuthAndEdgeStack extends cdk.Stack {
     });
 
     // 2. Cognito User Pool Groups (RBAC)
+    this.superAdminGroup = new cognito.CfnUserPoolGroup(this, 'SuperAdminGroup', {
+      userPoolId: this.userPool.userPoolId,
+      groupName: 'super_admin',
+      description: 'Quản trị viên cấp cao',
+      precedence: 1
+    });
     this.adminGroup = new cognito.CfnUserPoolGroup(this, 'AdminGroup', {
       userPoolId: this.userPool.userPoolId,
       groupName: 'admin',
-      description: 'System Administrator Group',
+      description: 'Nhóm quản trị cũ, tương đương super_admin',
       precedence: 1
     });
-
+    this.opsAdminGroup = new cognito.CfnUserPoolGroup(this, 'OpsAdminGroup', {
+      userPoolId: this.userPool.userPoolId,
+      groupName: 'ops_admin',
+      description: 'Quản trị viên vận hành',
+      precedence: 2
+    });
+    this.moderatorGroup = new cognito.CfnUserPoolGroup(this, 'ModeratorGroup', {
+      userPoolId: this.userPool.userPoolId,
+      groupName: 'moderator',
+      description: 'Kiểm duyệt viên',
+      precedence: 3
+    });
     this.recruiterGroup = new cognito.CfnUserPoolGroup(this, 'RecruiterGroup', {
       userPoolId: this.userPool.userPoolId,
       groupName: 'recruiter',
-      description: 'Recruiter and Hiring Manager Group',
-      precedence: 2
+      description: 'Nhà tuyển dụng',
+      precedence: 4
     });
-
     this.candidateGroup = new cognito.CfnUserPoolGroup(this, 'CandidateGroup', {
       userPoolId: this.userPool.userPoolId,
       groupName: 'candidate',
-      description: 'Candidate and Job Seeker Group',
-      precedence: 3
+      description: 'Ứng viên',
+      precedence: 5
     });
 
-    // 2.1 PostConfirmation Lambda Trigger: assign user to Cognito group ('recruiter' or 'candidate')
-    const postConfirmationFn = new lambda.Function(this, 'PostConfirmationGroupAssignFn', {
+    const backendDir = path.join(__dirname, '../../../backend');
+    const postConfirmationFn = new nodejs.NodejsFunction(this, 'PostConfirmationGroupAssignFn', {
       functionName: `${config.projectName}-${config.stage}-post-confirmation`,
       runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'index.handler',
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/auth/post-confirmation/index.ts'),
       timeout: cdk.Duration.seconds(10),
-      memorySize: 128,
-      code: lambda.Code.fromInline(`
-        const { CognitoIdentityProviderClient, AdminAddUserToGroupCommand } = require('@aws-sdk/client-cognito-identity-provider');
-        const client = new CognitoIdentityProviderClient({});
-        exports.handler = async (event) => {
-          const requestedRole = event && event.request && event.request.clientMetadata ? event.request.clientMetadata.role : '';
-          const groupName = requestedRole === 'recruiter' ? 'recruiter' : 'candidate';
-          if (event && event.userPoolId && event.userName) {
-            await client.send(new AdminAddUserToGroupCommand({
-              UserPoolId: event.userPoolId,
-              Username: event.userName,
-              GroupName: groupName
-            }));
-          }
-          return event;
-        };
-      `)
+      memorySize: 256,
+      environment: { TABLE_NAME: props.mainTable?.tableName || '' },
+      bundling: { minify: true, sourceMap: false, target: 'node20' }
     });
-    postConfirmationFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['cognito-idp:AdminAddUserToGroup'],
-        resources: [`arn:aws:cognito-idp:${this.region}:${this.account}:userpool/*`]
-      })
-    );
+    postConfirmationFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cognito-idp:AdminAddUserToGroup'],
+      resources: [cdk.Stack.of(this).formatArn({ service: 'cognito-idp', resource: 'userpool', resourceName: '*' })]
+    }));
+    if (props.mainTable) props.mainTable.grantReadWriteData(postConfirmationFn);
+    if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(postConfirmationFn);
     this.userPool.addTrigger(cognito.UserPoolOperation.POST_CONFIRMATION, postConfirmationFn);
+
+    const preTokenGenerationFn = new nodejs.NodejsFunction(this, 'PreTokenGenerationFn', {
+      functionName: `${config.projectName}-${config.stage}-pre-token-generation`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/auth/pre-token-generation/index.ts'),
+      timeout: cdk.Duration.seconds(10),
+      memorySize: 256,
+      environment: { TABLE_NAME: props.mainTable?.tableName || '' },
+      bundling: { minify: true, sourceMap: false, target: 'node20' }
+    });
+    if (props.mainTable) props.mainTable.grantReadWriteData(preTokenGenerationFn);
+    if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(preTokenGenerationFn);
+    this.userPool.addTrigger(cognito.UserPoolOperation.PRE_TOKEN_GENERATION, preTokenGenerationFn);
 
     // 2.5 User Pool Domain for Hosted UI & Social IdP redirects
     this.userPool.addDomain('CognitoDomain', {
@@ -131,6 +165,7 @@ export class AuthAndEdgeStack extends cdk.Stack {
         userPassword: true,
         userSrp: true
       },
+      writeAttributes: new cognito.ClientAttributes().withStandardAttributes({ fullname: true, email: true }),
       accessTokenValidity: cdk.Duration.minutes(60),
       idTokenValidity: cdk.Duration.minutes(60),
       refreshTokenValidity: cdk.Duration.days(30),

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { validateCvFile } from '../../utils/validators';
+import { formatCvVersionType, formatMatchLevel } from '../../utils/viLabels';
 import type {
   CandidateJobMatchResult,
   CvVaultItem,
@@ -160,8 +161,8 @@ export const JobAiMatchDrawer: React.FC<JobAiMatchDrawerProps> = ({
   };
 
   return (
-    <div className="cva-overlay-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="cva-drawer" onClick={(e) => e.stopPropagation()}>
+    <div className="cva-overlay-center" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="cva-modal-lg" onClick={(e) => e.stopPropagation()}>
         <div className="cva-header">
           <div>
             <h2 className="cva-title">Khớp CV bằng AI</h2>
@@ -244,7 +245,7 @@ export const JobAiMatchDrawer: React.FC<JobAiMatchDrawerProps> = ({
                     {versions.length > 0 ? (
                       versions.map((v) => (
                         <option key={v.versionId} value={v.versionId}>
-                          {v.versionId} - {v.versionType}
+                          {v.versionId} - {formatCvVersionType(v.versionType)}
                         </option>
                       ))
                     ) : (
@@ -301,7 +302,7 @@ export const JobAiMatchDrawer: React.FC<JobAiMatchDrawerProps> = ({
                       {matchResult.matchingScore}/100
                     </div>
                   </div>
-                  <span className="cva-pill cva-pill-general">{matchResult.matchBand}</span>
+                  <span className="cva-pill cva-pill-general">{formatMatchLevel(matchResult.matchBand)}</span>
                 </div>
                 <div style={{ fontSize: '13px', marginTop: '8px', lineHeight: 1.5 }}>
                   {matchResult.overallExplanation}

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { NotificationCenterPanel } from '../components/common/NotificationCenterPanel';
+import { CompanyTeamManager } from './recruiter/CompanyTeamManager';
+import '../styles/rbac.css';
 import { api } from '../services/api';
 import { CandidateLeaderboard } from './recruiter/CandidateLeaderboard';
 import { SideBySideReview } from './recruiter/SideBySideReview';
@@ -307,7 +309,7 @@ const RecruiterOverview: React.FC = () => {
           </button>
         </div>
 
-        <div style={{ minWidth: '240px', flex: '0 1 320px' }}>
+        <div style={{ minWidth: 0, flex: '1 1 240px' }}>
           <input
             type="search"
             className="rc-input"
@@ -538,7 +540,7 @@ const RecruiterOverview: React.FC = () => {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="rc-form-grid-2">
                 <div className="rc-form-group">
                   <label>Cấp bậc</label>
                   <select
@@ -569,7 +571,7 @@ const RecruiterOverview: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="rc-form-grid-2">
                 <div className="rc-form-group">
                   <label>Địa điểm</label>
                   <input
@@ -638,7 +640,7 @@ const RecruiterOverview: React.FC = () => {
                     Tổng: {rubricTotal}/100
                   </span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div className="rc-form-grid-2">
                   <div>
                     <label style={{ fontSize: '0.82rem' }}>Kỹ năng: {form.rubricSkills}đ</label>
                     <input
@@ -748,6 +750,7 @@ const RecruiterOverview: React.FC = () => {
 };
 
 export const RecruiterDashboard: React.FC = () => {
+  const { user, hasPermission } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -787,6 +790,9 @@ export const RecruiterDashboard: React.FC = () => {
           >
             Phân tích Skill Gap
           </NavLink>
+          <NavLink to="/recruiter/team" className={`rc2-tab-link ${location.pathname.startsWith('/recruiter/team') ? 'active' : ''}`}>
+            Đội ngũ doanh nghiệp
+          </NavLink>
           <button
             type="button"
             onClick={() => navigate('/recruiter?create=1')}
@@ -813,6 +819,7 @@ export const RecruiterDashboard: React.FC = () => {
             <Route path="applications/:applicationId/review" element={<SideBySideReview />} />
             <Route path="talent-pool" element={<TalentPoolAnalytics mode="talent-pool" />} />
             <Route path="skill-gap" element={<TalentPoolAnalytics mode="skill-gap" />} />
+            <Route path="team" element={hasPermission('company_members:read') || !user?.companyId ? <CompanyTeamManager /> : <p className="rbac-page">Bạn không có quyền xem đội ngũ doanh nghiệp.</p>} />
             <Route path="notifications" element={<NotificationCenterPanel title="Thông báo tuyển dụng" />} />
           </Routes>
         </main>

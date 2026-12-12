@@ -3,6 +3,7 @@ import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { buildUserPrompt } from '../../../shared/ai/prompts.js';
 import { scoreCv } from '../../../shared/ai/bedrock-client.js';
+import { emitPipelineMetric } from '../../../shared/monitoring/emf.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const QUARANTINE_BUCKET = process.env.QUARANTINE_BUCKET || '';
@@ -93,5 +94,15 @@ export async function scoreApplication(event: ScoreEvent, deps: ScoreDeps = {}) 
 }
 
 export const handler = async (event: ScoreEvent) => {
-  return scoreApplication(event);
+  try {
+    const result = await scoreApplication(event);
+    emitPipelineMetric({
+      BedrockLatencyMs: Number(result.latencyMs || 0),
+      BedrockTokensTotal: Number(result.tokenUsage?.totalTokens || 0)
+    }, { applicationId: event.applicationId }, 'BedrockScore');
+    return result;
+  } catch (error) {
+    emitPipelineMetric({ StageErrorCount: 1 }, { errorName: error instanceof Error ? error.name : 'UnknownError' }, 'BedrockScore');
+    throw error;
+  }
 };

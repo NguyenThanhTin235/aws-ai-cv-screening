@@ -6,6 +6,7 @@ interface NotificationCenterPanelProps {
   title?: string;
   subtitle?: string;
   hidePreferences?: boolean;
+  hideHeader?: boolean;
 }
 
 const PAGE_SIZE = 10;
@@ -20,7 +21,8 @@ function formatCategory(cat: NotificationCategory): string {
 export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = ({
   title = 'Trung tâm thông báo',
   subtitle = 'Theo dõi toàn bộ thông báo trong hệ thống và tùy chỉnh kênh nhận thông báo qua Email',
-  hidePreferences = false
+  hidePreferences = false,
+  hideHeader = false
 }) => {
   const {
     notifications,
@@ -77,9 +79,10 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div
-        style={{
-          backgroundColor: '#ffffff',
+      {!hideHeader && (
+        <div
+          style={{
+            backgroundColor: '#ffffff',
           border: '1px solid #e2e8f0',
           borderRadius: '12px',
           padding: '18px 22px',
@@ -135,7 +138,8 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
             </button>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {(hidePreferences || tab === 'inbox') && (
         <>

@@ -13,8 +13,9 @@ import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import {
   requireAuth,
-  assertRole,
+  assertPermission,
   assertCompanyAccess,
+  assertJobReadAccess,
   assertJobOwnership,
   AuthError
 } from '../../../shared/tenant-guard.js';
@@ -118,7 +119,6 @@ export async function handleAiReview(
     // 1. GET /api/v1/applications/{id}/ai-report
     if (method === 'GET' && path.includes('/applications/') && path.endsWith('/ai-report')) {
       const user = requireAuth(event);
-      assertRole(user, ['candidate', 'recruiter', 'admin']);
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
       const applicationId = normalizeId(rawId, 'app_');
@@ -134,11 +134,23 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy đơn ứng tuyển: ${applicationId}`, 404);
       }
 
-      if (user.role === 'candidate' && app.candidateId !== user.userId) {
-        return errorResponse('FORBIDDEN', 'Bạn không có quyền xem báo cáo của đơn ứng tuyển này.', 403);
-      }
-      if (user.role === 'recruiter') {
-        assertCompanyAccess(user, String(app.companyId || ''));
+      if (user.platformRole === 'candidate') {
+        if (app.candidateId !== user.userId) {
+          return errorResponse('FORBIDDEN', 'Bạn không có quyền xem báo cáo của đơn ứng tuyển này.', 403);
+        }
+      } else {
+        assertPermission(user, 'applications:read');
+        if (user.platformRole === 'recruiter') {
+          assertCompanyAccess(user, String(app.companyId || ''));
+          if (app.jobId) {
+            const jobRes = await ddb.send(new GetCommand({
+              TableName: tableName,
+              Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+            }));
+            if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+            assertJobReadAccess(user, jobRes.Item as Record<string, unknown>);
+          }
+        }
       }
 
       const evalsRes = await ddb.send(
@@ -176,7 +188,7 @@ export async function handleAiReview(
     // 2. GET /api/v1/applications/{id}/reviews
     if (method === 'GET' && path.includes('/applications/') && path.endsWith('/reviews')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'applications:read');
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
       const applicationId = normalizeId(rawId, 'app_');
@@ -192,6 +204,14 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy đơn ứng tuyển: ${applicationId}`, 404);
       }
       assertCompanyAccess(user, String(app.companyId || ''));
+      if (app.jobId) {
+        const jobRes = await ddb.send(new GetCommand({
+          TableName: tableName,
+          Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+        }));
+        if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+        assertJobReadAccess(user, jobRes.Item as Record<string, unknown>);
+      }
 
       const [reviewsRes, auditRes] = await Promise.all([
         ddb.send(
@@ -221,7 +241,7 @@ export async function handleAiReview(
     // 3. POST /api/v1/applications/{id}/reviews (including A2I Manual Review Override)
     if (method === 'POST' && path.includes('/applications/') && path.endsWith('/reviews')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'applications:review');
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
       const applicationId = normalizeId(rawId, 'app_');
@@ -249,6 +269,16 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy đơn ứng tuyển: ${applicationId}`, 404);
       }
       assertCompanyAccess(user, String(app.companyId || ''));
+      if (app.jobId) {
+        const jobRes = await ddb.send(new GetCommand({
+          TableName: tableName,
+          Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+        }));
+        if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+        assertJobReadAccess(user, jobRes.Item as Record<string, unknown>);
+      }
+      if (body.manualScores) assertPermission(user, 'applications:rescore');
+      if (decision !== 'COMMENT') assertPermission(user, 'applications:decide');
 
       const now = new Date().toISOString();
       const auditId = `aud_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -504,7 +534,7 @@ export async function handleAiReview(
     // 4. POST /api/v1/applications/{id}/rescore
     if (method === 'POST' && path.includes('/applications/') && path.endsWith('/rescore')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'applications:rescore');
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
       const applicationId = normalizeId(rawId, 'app_');
@@ -520,6 +550,14 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy đơn ứng tuyển: ${applicationId}`, 404);
       }
       assertCompanyAccess(user, String(app.companyId || ''));
+      if (app.jobId) {
+        const jobRes = await ddb.send(new GetCommand({
+          TableName: tableName,
+          Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+        }));
+        if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+        assertJobOwnership(user, jobRes.Item as Record<string, unknown>);
+      }
 
       const now = new Date().toISOString();
       const hourSlot = now.slice(0, 13);
@@ -603,7 +641,7 @@ export async function handleAiReview(
     // 5. GET /api/v1/jobs/{id}/skill-gap-analytics
     if (method === 'GET' && path.includes('/jobs/') && path.endsWith('/skill-gap-analytics')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'applications:read');
 
       const rawJobId = pathParams.id || path.split('/jobs/')[1]?.split('/')[0] || '';
       const jobId = normalizeId(rawJobId, 'job_');
@@ -618,7 +656,7 @@ export async function handleAiReview(
       if (!job) {
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
-      assertJobOwnership(user, job);
+      assertJobReadAccess(user, job);
 
       const appsRes = await ddb.send(
         new QueryCommand({
@@ -676,7 +714,7 @@ export async function handleAiReview(
     // 6. POST /api/v1/talent-pool
     if (method === 'POST' && path.endsWith('/talent-pool')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'talent_pool:manage');
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu lưu kho tài năng', 400);
@@ -698,6 +736,14 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy đơn ứng tuyển: ${applicationId}`, 404);
       }
       assertCompanyAccess(user, String(app.companyId || ''));
+      if (app.jobId) {
+        const jobRes = await ddb.send(new GetCommand({
+          TableName: tableName,
+          Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+        }));
+        if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+        assertJobReadAccess(user, jobRes.Item as Record<string, unknown>);
+      }
 
       // BR-POOL-01: STRONG_MATCH, GOOD_MATCH, or POTENTIAL_MATCH only
       const matchLevel = String(app.matchLevel || '');
@@ -757,7 +803,7 @@ export async function handleAiReview(
     // 7. GET /api/v1/talent-pool
     if (method === 'GET' && path.endsWith('/talent-pool')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'talent_pool:manage');
 
       const companyId = event.queryStringParameters?.companyId || user.companyId || '';
       if (!companyId) {
@@ -784,7 +830,7 @@ export async function handleAiReview(
     // 8. DELETE /api/v1/talent-pool/{candidateId}
     if (method === 'DELETE' && path.includes('/talent-pool/')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'talent_pool:manage');
 
       const candidateId = pathParams.candidateId || path.split('/talent-pool/')[1]?.split('/')[0] || '';
       const companyId = event.queryStringParameters?.companyId || user.companyId || '';
@@ -806,7 +852,7 @@ export async function handleAiReview(
     // 9. GET /api/v1/jobs/{id}/talent-rediscovery
     if (method === 'GET' && path.includes('/jobs/') && path.endsWith('/talent-rediscovery')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'talent_pool:manage');
 
       const rawJobId = pathParams.id || path.split('/jobs/')[1]?.split('/')[0] || '';
       const jobId = normalizeId(rawJobId, 'job_');
@@ -822,7 +868,7 @@ export async function handleAiReview(
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
       const companyId = String(job.companyId || '');
-      assertJobOwnership(user, job);
+      assertJobReadAccess(user, job);
 
       const poolRes = await ddb.send(
         new QueryCommand({
@@ -872,7 +918,7 @@ export async function handleAiReview(
     // 10. POST /api/v1/talent-pool/{candidateId}/invite
     if (method === 'POST' && path.includes('/talent-pool/') && path.endsWith('/invite')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'talent_pool:manage');
 
       const candidateId = pathParams.candidateId || path.split('/talent-pool/')[1]?.split('/')[0] || '';
       const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
@@ -903,10 +949,13 @@ export async function handleAiReview(
           })
         );
         const jobItem = jobRes.Item as Record<string, unknown> | undefined;
-        if (jobItem) {
-          jobTitle = String(jobItem.title || jobTitle);
-          companyName = String(jobItem.companyName || companyName);
+        if (!jobItem) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+        if (String(jobItem.companyId || '') !== companyId) {
+          return errorResponse('FORBIDDEN', 'Tin tuyển dụng không thuộc doanh nghiệp được chọn.', 403);
         }
+        assertJobReadAccess(user, jobItem);
+        jobTitle = String(jobItem.title || jobTitle);
+        companyName = String(jobItem.companyName || companyName);
       }
 
       const email = String(poolItem.candidateEmail || '');

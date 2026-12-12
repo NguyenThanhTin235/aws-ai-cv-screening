@@ -1,15 +1,78 @@
 export type UserRole = 'candidate' | 'recruiter' | 'admin';
 
+export type PlatformRole = 'super_admin' | 'ops_admin' | 'moderator' | 'recruiter' | 'candidate';
+export type CompanyRole = 'company_owner' | 'hiring_manager' | 'recruiter_member' | 'interviewer';
+export type AccountStatus = 'PENDING_VERIFICATION' | 'ACTIVE' | 'SUSPENDED' | 'PENDING_DELETION' | 'ANONYMIZED';
+export type Permission = string;
+
 export interface UserProfile {
   id: string;
   email: string;
   fullName: string;
   role: UserRole;
+  platformRole?: PlatformRole;
+  companyRole?: CompanyRole;
+  accountStatus?: AccountStatus;
+  tokenVersion?: number;
+  permissions?: Permission[];
   companyId?: string;
   companyName?: string;
   phone?: string;
   avatarUrl?: string;
   createdAt: string;
+}
+
+export interface ManagedAccount extends Record<string, unknown> {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  platformRole: PlatformRole;
+  accountStatus: AccountStatus;
+  createdAt: string;
+}
+
+export interface PermissionCatalogItem {
+  code: Permission;
+  label: string;
+  category: string;
+  scope: 'PLATFORM' | 'COMPANY';
+}
+
+export interface RoleMatrixData {
+  catalog: PermissionCatalogItem[];
+  defaults: Record<string, Permission[]>;
+  overrides: Record<string, Permission[]>;
+}
+
+export interface AccountAuditItem {
+  auditId?: string;
+  actorId: string;
+  actorRole: string;
+  targetUserId: string;
+  action: string;
+  reason?: string;
+  timestamp: string;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
+export interface CompanyMember {
+  userId: string;
+  email: string;
+  fullName?: string;
+  companyRole: CompanyRole;
+  accountStatus: AccountStatus;
+  joinedAt: string;
+}
+
+export interface CompanyInvitation {
+  inviteId: string;
+  companyId: string;
+  email: string;
+  companyRole: CompanyRole;
+  status: string;
+  expiresAt: string;
 }
 
 export interface Job {
@@ -264,10 +327,17 @@ export interface AdminOverviewData {
     needsManualReview: number;
     pendingDsrRequests: number;
   };
+  systemStatus?: 'HEALTHY' | 'DEGRADED' | 'CRITICAL';
+  range?: string;
+  cachedAt?: string;
+  stale?: boolean;
+  warnings?: string[];
   queues: {
     cvQueueVisible: number;
     cvQueueInFlight: number;
     dlqVisible: number;
+    notificationQueueVisible?: number;
+    notificationDlqVisible?: number;
   };
   recentExecutions: Array<{
     name: string;
@@ -284,7 +354,108 @@ export interface AdminOverviewData {
     monthlyBudgetUsd: number;
     architectureMode: string;
     networkSavingsMonthlyUsd: number;
+    currentMonthUsd?: number;
+    forecastMonthEndUsd?: number;
+    cachedAt?: string | null;
+    isEstimated?: boolean;
   };
+}
+
+export type MonitoringRange = '1h' | '6h' | '24h' | '7d' | '30d';
+
+export interface MonitoringPoint {
+  timestamp: string;
+  value: number | null;
+}
+
+export interface MonitoringSeries {
+  id: string;
+  label: string;
+  statusCode?: string;
+  values: MonitoringPoint[];
+}
+
+export interface MonitoringFreshness {
+  cachedAt?: string;
+  stale?: boolean;
+  warnings?: string[];
+}
+
+export interface MonitoringInfrastructureData extends MonitoringFreshness {
+  range: MonitoringRange;
+  service: string;
+  startTime: string;
+  endTime: string;
+  periodSeconds?: number;
+  series: MonitoringSeries[];
+}
+
+export interface MonitoringAlarm extends Record<string, unknown> {
+  AlarmName: string;
+  StateValue: 'OK' | 'ALARM' | 'INSUFFICIENT_DATA' | string;
+  StateReason?: string;
+  StateUpdatedTimestamp?: string;
+  runbook?: { title: string; severity: 'CRITICAL' | 'WARNING'; probableCauses: string[]; remediationSteps: string[]; drillDownPath: string };
+}
+
+export interface MonitoringIncident extends Record<string, unknown> {
+  incidentId: string;
+  alarmName?: string;
+  status: 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | string;
+  severity: 'CRITICAL' | 'WARNING' | string;
+  title: string;
+  stateReason?: string;
+  firstSeenAt?: string;
+  lastSeenAt?: string;
+  assignee?: string;
+  resolutionNote?: string;
+}
+
+export interface AiPipelineSummary extends MonitoringFreshness {
+  range: MonitoringRange;
+  statuses: Record<string, number>;
+  sampleSize: number;
+  series: MonitoringSeries[];
+  stepErrors: Array<{ stage: string; count: number }>;
+  averageLatencyMs: number;
+}
+
+export interface MonitoringExecution {
+  executionArn: string;
+  name: string;
+  status: string;
+  startDate?: string;
+  stopDate?: string;
+  error?: string;
+  cause?: string;
+}
+
+export interface CloudTrailMonitorEvent {
+  eventId: string;
+  eventTime: string;
+  eventName: string;
+  eventSource: string;
+  username?: string;
+  resources: Array<{ ResourceName?: string; ResourceType?: string }>;
+  errorCode?: string;
+  sourceIpAddress?: string;
+  isSensitive: boolean;
+  detail: Record<string, unknown>;
+}
+
+export interface FinOpsSummary extends MonitoringFreshness {
+  currentMonthUsd: number;
+  forecastMonthEndUsd: number;
+  monthlyBudgetUsd: number;
+  budgetName?: string | null;
+  aiPipeline: { totalTokens: number; inputTokens: number; outputTokens: number; scoringRuns: number; estimatedCostUsd: number; isEstimated: boolean; pricingStatus: string };
+  daily: Array<{ date: string; total: number; byService: Array<{ service: string; amount: number }> }>;
+  byService: Array<{ service: string; amount: number }>;
+  anomalies: Array<Record<string, unknown>>;
+  budgets: Array<Record<string, unknown>>;
+  warnings: string[];
+  currency: string;
+  isEstimated: boolean;
 }
 
 export interface AdminModerationJob {
@@ -327,6 +498,14 @@ export interface DlqMessageItem {
   receiptHandle: string;
   body: string;
   attributes?: Record<string, string>;
+  parsed?: {
+    applicationId?: string;
+    s3Key?: string;
+    documentId?: string;
+    errorCategory: string;
+    errorSummary: string;
+    sentTimestamp?: string | null;
+  };
 }
 
 export interface SiteThemeConfig {

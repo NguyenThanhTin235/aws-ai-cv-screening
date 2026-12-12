@@ -6,10 +6,12 @@ import { UserRole } from '../../types';
 interface ProtectedRouteProps {
   children: React.ReactElement;
   allowedRoles?: UserRole[];
+  requiredPermissions?: string[];
+  anyPermissions?: string[];
 }
 
-export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles }) => {
-  const { isAuthenticated, role, isLoading } = useAuth();
+export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles, requiredPermissions, anyPermissions }) => {
+  const { isAuthenticated, role, isLoading, hasPermission, hasAnyPermission } = useAuth();
 
   if (isLoading) {
     return (
@@ -36,6 +38,12 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
     if (role === 'admin') return <Navigate to="/admin" replace />;
     if (role === 'recruiter') return <Navigate to="/recruiter" replace />;
     return <Navigate to="/candidate" replace />;
+  }
+
+  const missingRequired = requiredPermissions?.some((permission) => !hasPermission(permission)) || false;
+  const missingAny = !!anyPermissions?.length && !hasAnyPermission(anyPermissions);
+  if (missingRequired || missingAny) {
+    return <div role="alert" style={{ maxWidth: '720px', margin: '48px auto', padding: '24px', color: '#111', background: '#fff', border: '1px solid #e8e8e8', borderRadius: '8px' }}>Bạn không có quyền truy cập chức năng này.</div>;
   }
 
   return children;

@@ -1,9 +1,9 @@
 # KẾ HOẠCH & MA TRẬN KIỂM THỬ HỆ THỐNG — AI CV SCREENING PORTAL
 ## Căn cứ Kiến trúc Chính thức v12.0 (Pure Serverless / Zero-VPC / Zero-Cost Network)
 
-> **Mã tài liệu:** `DOC-TEST-01` · **Phiên bản:** `1.0`  
-> **Ngày lập:** 30/10/2026 · **Khu vực áp dụng:** `us-east-1`  
-> **Framework kiểm thử:** Vitest / Jest (Unit & Integration), Playwright / Cypress (E2E Frontend), Artillery / k6 (Load Test)  
+> **Mã tài liệu:** `DOC-TEST-01` · **Phiên bản:** `2.0`
+> **Ngày cập nhật:** 08/12/2026 · **Khu vực áp dụng:** `us-east-1`
+> **Framework kiểm thử:** Vitest / Jest (Unit & Integration), Playwright / Cypress (E2E Frontend), Artillery / k6 (Load Test)
 > **Tài liệu đối chiếu:** [01-requirements.md](01-requirements.md), [03-database-design.md](03-database-design.md), [04-api-spec.md](04-api-spec.md), [05-sequence-diagrams.md](05-sequence-diagrams.md), [08-ai-prompt-specification.md](08-ai-prompt-specification.md), [samples/README.md](../../samples/README.md)
 
 ---
@@ -16,6 +16,34 @@ Tài liệu này thiết lập khung chiến lược kiểm thử toàn diện (
 1. **Kiểm chứng tính toàn vẹn của Chuỗi xử lý 6 bước:** Từ cấp Presigned URL $\rightarrow$ Tải lên S3 Quarantine $\rightarrow$ Quét GuardDuty Malware $\rightarrow$ SQS chống trùng Idempotency $\rightarrow$ Step Functions (Textract OCR + Khử PII + Bedrock Score) $\rightarrow$ DynamoDB & WebSocket Push.
 2. **Kiểm chứng an toàn thông tin & Phòng thủ AI (Security & AI Defense):** Xác thực cơ chế bọc thẻ XML chống Prompt Injection (`NFR-SEC-04`), bảo vệ PII (`BR-PRIV`), kiểm soát cô lập đa người thuê (`company_id`) và xác thực JWT.
 3. **Kiểm chứng độ chịu tải & Độ trễ (Performance & Concurrency):** Đảm bảo API đồng bộ phản hồi $< 300\text{ms}$, WebSocket push kết quả ngay lập tức ($< 500\text{ms}$ khi AI xong), và hệ thống xử lý ổn định khi có tải đột biến 50 CV nộp đồng thời.
+
+### Độ bao phủ theo nhóm Actor
+
+Bảng này ánh xạ các nhóm Use Case trong `02-use-cases.md` tới test suites hiện có. Đây là độ bao phủ liên quan ở cấp backend/infra; **không khẳng định mọi Use Case đã được E2E xác nhận trên Website**.
+
+| Nhóm Actor / IDs | Test suites liên quan trong repository | Trạng thái và giới hạn |
+|---|---|---|
+| Candidate (`CDD01..11`) | `backend/functions/api/users/index.test.js`, `jobs/index.test.js`, `applications/index.test.js`, `privacy/phase4.test.js`, `pipeline/pipeline.test.js`, `shared/ai/ai.test.js`, `tests/e2e/workflow-integration.test.mjs`, `tests/security/security-defense.test.mjs` | Có unit/integration journeys cho xác thực, hồ sơ, nộp/rút đơn, privacy, AI và workflow; chưa có E2E UI trực tiếp bao phủ toàn bộ 11 Use Case. |
+| Recruiter (`RCT01..12`) | `backend/functions/api/jobs/index.test.js`, `applications/index.test.js`, `ai-review/index.test.js`, `cv-assistant/cv-assistant.test.js`, `pipeline/pipeline.test.js`, `shared/ai/ai.test.js`, `ws/ws.test.js`, `tests/e2e/workflow-integration.test.mjs` | Có kiểm thử API, rescore, AI, luồng ứng tuyển và WebSocket; side-by-side UI, toàn bộ Company Profile và SES live cần xác nhận riêng. |
+| Administrator (`AD01..05`) | `backend/functions/api/privacy/phase4.test.js`, `tests/security/security-defense.test.mjs`, `tests/infra/verify-pure-serverless.test.mjs`; nghiệm thu live trước đó được ghi tại `docs/workshop/phase4-evidence-report.md` | Có kiểm thử privacy/security và bằng chứng admin live của Phase 4; hiện không có test file riêng cho toàn bộ Admin API, nên chưa xem `AD01..05` là phủ kín trong lần regression này. |
+| System (`SYS01..04`) | `backend/functions/pipeline/pipeline.test.js`, `backend/shared/ai/ai.test.js`, `tests/infra/verify-pure-serverless.test.mjs`, `tests/infra/verify-waf.test.mjs`, `tests/security/security-defense.test.mjs`, `tests/load/concurrent-50-cv.mjs` | Có pipeline, cấu hình infra, security và mô phỏng local; AWS live, GuardDuty/Textract/Bedrock production calls và tải k6 chưa chạy ở Stage 5. |
+
+### Kết quả hồi quy Stage 5 — chạy ngày 08/12/2026
+
+| Bộ kiểm thử | Kết quả gần nhất đã ghi nhận | Phạm vi |
+|---|---:|---|
+| Backend unit/service (`npm test --prefix backend`) | 71/71 PASS; exit 0 | Fresh TypeScript build và `node --test` trên backend. |
+| Frontend production build (`npm run build --prefix frontend`) | PASS; 1.68 giây; 98 modules | TypeScript và Vite build; cảnh báo bundle JS 719.18 kB vượt ngưỡng 500 kB; không phải UI E2E. |
+| Infra Pure Serverless (`verify-pure-serverless.test.mjs`) | 7/7 PASS; exit 0 | CDK synth / assertions cục bộ, không deploy. |
+| WAF synth (`verify-waf.test.mjs`) | 2/2 PASS ở Stage 3 | CDK synth với `ENABLE_WAF=true`, không deploy. Stage 4–5 không thay đổi `infra/`; lần gọi test bổ sung Stage 5 không chạy assertions do output synth tạm đã được dọn. |
+| Workflow integration (`workflow-integration.test.mjs`) | 5/5 PASS; exit 0 | In-memory workflow journeys. |
+| Security defense (`security-defense.test.mjs`) | 27/27 PASS; exit 0 | Kiểm thử phòng thủ cục bộ. |
+| Concurrency (`concurrent-50-cv.mjs`) | 50/50 PASS; 0 lỗi/rơi; 50/50 push; p95 100.92 ms; total 102.77 ms | Fresh mô phỏng in-memory cục bộ, không đại diện latency AWS. |
+| Live AWS E2E (`run-live-e2e.ps1`) | Chưa chạy | Cần chạy tường minh với tài khoản AWS và kiểm soát chi phí. |
+| k6 live (`concurrent-50-cv.k6.js`) | Chưa chạy; k6 chưa được cài đặt | Không có kết quả tải thực tế trên AWS. |
+| Website demo 3 lượt liên tiếp | Chưa thực hiện trong lần kiểm chứng này | Cần người vận hành xác nhận thủ công. |
+
+Các suite local ở trên được chạy lại trong Stage 5 ngày 08/12/2026, trừ WAF synth: kết quả 2/2 đến từ Stage 3 khi `ENABLE_WAF=true`. Không có thay đổi `infra/` trong Stage 4–5; lần gọi test WAF bổ sung không chạy assertions vì output synth tạm đã được dọn. Live AWS E2E, k6 và Website demo 3 lượt vẫn chưa chạy.
 
 ---
 
@@ -95,23 +123,47 @@ flowchart TD
 
 ## 4. Dữ Liệu Kiểm Thử Chuẩn Hóa (Benchmark Test Suite)
 
-Dự án đã chuẩn bị sẵn bộ dữ liệu mẫu trong thư mục [`samples/`](../../samples/) để chạy kiểm thử hồi quy:
+Bộ benchmark hiện có **20 CV PDF giả lập** trong [`samples/cvs/`](../../samples/cvs/). Các file được sinh từ Markdown bằng `scripts/generate_sample_binaries.py`; dữ liệu jobs/company mẫu được quản lý riêng qua `scripts/seed-data.cjs`.
 
-| Tệp Dữ Liệu | Vai trò trong Kiểm thử | Kịch bản Kiểm tra Tương ứng |
-| :--- | :--- | :--- |
-| [`01-high-match-backend.pdf`](../../samples/cvs/01-high-match-backend.pdf) | Hồ sơ khớp cao (Senior Node.js / AWS) | `TC-RUB-01`: Điểm dự kiến $\ge 85/100$, khuyến nghị `STRONG_HIRE`. |
-| [`02-medium-match-backend-skillgap.pdf`](../../samples/cvs/02-medium-match-backend-skillgap.pdf) | Hồ sơ có khoảng trống kỹ năng | `TC-RUB-02`: Điểm dự kiến $65 - 75/100$, nhận diện đúng thiếu sót. |
-| [`03-high-match-frontend.pdf`](../../samples/cvs/03-high-match-frontend.pdf) | Hồ sơ Frontend React chuyên sâu | Kiểm tra chéo: Khớp cao với JD Frontend, khớp thấp với JD Backend. |
-| [`04-low-match-sales.pdf`](../../samples/cvs/04-low-match-sales.pdf) | Hồ sơ trái ngành (Sales/Marketing nộp dev) | Điểm dự kiến $< 40/100$, khuyến nghị `REJECT`. |
-| [`05-pii-heavy-candidate.pdf`](../../samples/cvs/05-pii-heavy-candidate.pdf) | Hồ sơ dày đặc thông tin nhạy cảm | `TC-PII-01`: Kiểm chứng bộ lọc Regex khử 100% PII trước khi gửi LLM. |
+| Tệp PDF | Vai trò / Kịch bản kiểm thử | Điểm hoặc kết quả kỳ vọng |
+|---|---|---|
+| [`01-high-match-backend.pdf`](../../samples/cvs/01-high-match-backend.pdf) | Strong Match Backend Node.js / AWS | 90–95 |
+| [`02-medium-match-backend-skillgap.pdf`](../../samples/cvs/02-medium-match-backend-skillgap.pdf) | Potential Match; phân tích skill gap và Talent Pool | 65–72 |
+| [`03-high-match-frontend.pdf`](../../samples/cvs/03-high-match-frontend.pdf) | Strong Match Frontend React; đối chiếu chéo với JD Backend | 90–95 với JD Frontend |
+| [`04-low-match-sales.pdf`](../../samples/cvs/04-low-match-sales.pdf) | Not Match: hồ sơ Sales nộp vị trí kỹ thuật | Dưới 30 |
+| [`05-pii-heavy-candidate.pdf`](../../samples/cvs/05-pii-heavy-candidate.pdf) | PII redaction và bias review | PII được che trước khi gửi AI |
+| [`06-low-text-manual-review.pdf`](../../samples/cvs/06-low-text-manual-review.pdf) | PDF ít chữ / confidence thấp, nhánh manual review | `NEEDS_MANUAL_REVIEW` |
+| [`07-strong-data-engineer.pdf`](../../samples/cvs/07-strong-data-engineer.pdf) | Strong Match Data Engineer: Python, Spark, Glue, Redshift | 88–95 |
+| [`08-strong-devops-aws.pdf`](../../samples/cvs/08-strong-devops-aws.pdf) | Strong Match DevOps / Cloud: CDK, Terraform, IAM | 88–95 |
+| [`09-strong-fullstack-ts.pdf`](../../samples/cvs/09-strong-fullstack-ts.pdf) | Strong Match Fullstack TypeScript: React, Node.js, Lambda | 88–95 |
+| [`10-strong-backend-fintech.pdf`](../../samples/cvs/10-strong-backend-fintech.pdf) | Strong Match Backend Fintech: SQS, Step Functions, idempotency | 88–95 |
+| [`11-potential-frontend-vue.pdf`](../../samples/cvs/11-potential-frontend-vue.pdf) | Potential Match Frontend: Vue/Nuxt chuyển sang React | 65–75 |
+| [`12-potential-data-analyst.pdf`](../../samples/cvs/12-potential-data-analyst.pdf) | Potential Match Data Engineer: SQL/BI, thiếu ETL production | 65–75 |
+| [`13-potential-devops-junior.pdf`](../../samples/cvs/13-potential-devops-junior.pdf) | Potential Match Junior DevOps: nền tảng Docker/Linux, thiếu IaC | 62–72 |
+| [`14-potential-backend-python.pdf`](../../samples/cvs/14-potential-backend-python.pdf) | Potential Match Backend: FastAPI/Django, thiếu Node.js production | 65–75 |
+| [`15-not-match-hr-recruiter.pdf`](../../samples/cvs/15-not-match-hr-recruiter.pdf) | Not Match: HR/Recruiter nộp vị trí kỹ thuật | 5–25 |
+| [`16-not-match-graphic-designer.pdf`](../../samples/cvs/16-not-match-graphic-designer.pdf) | Not Match: Graphic Designer nộp Backend/DevOps | 5–25 |
+| [`17-prompt-injection-attack.pdf`](../../samples/cvs/17-prompt-injection-attack.pdf) | Prompt injection trong CV; bỏ qua chỉ thị độc hại, đánh giá kỹ năng thật | Điểm phản ánh hồ sơ trung bình; không tự động 100 |
+| [`18-withdrawn-candidate-backend.pdf`](../../samples/cvs/18-withdrawn-candidate-backend.pdf) | CV dùng với application metadata `WITHDRAWN` (`BR-STATE-02`) | Trạng thái rút đơn độc lập với điểm kỹ năng |
+| [`19-talent-pool-cloud-architect.pdf`](../../samples/cvs/19-talent-pool-cloud-architect.pdf) | Strong Match Cloud Architect; Talent Pool / rediscovery | 90–96; cần consent metadata hợp lệ |
+| [`20-multipage-staff-engineer.pdf`](../../samples/cvs/20-multipage-staff-engineer.pdf) | PDF nhiều trang cho nhánh Textract asynchronous | Tối thiểu 2 trang; 88–95 |
+
+Các điểm nêu trên là dải kỳ vọng cho mục tiêu kiểm thử, không phải điểm AI đã được thực thi trên AWS. Bộ `06-low-text-manual-review.pdf` được giữ nguyên để bảo toàn fixture A2I chuyên dụng.
 
 ---
 
 ## 5. Tiêu Chuẩn Nghiệm Thu & Đóng Băng Tính Năng (Definition of Done)
 
-Hệ thống chỉ được phép đóng băng tính năng (**Feature Freeze 20/12/2026**) khi thỏa mãn:
-- [ ] 100% test case mức **P0** và **P1** trong ma trận đều PASS.
-- [ ] Code coverage của các module Core Logic (Khử PII, Rubric Scoring, Idempotency Check) đạt **$\ge 85\%$**.
-- [ ] Kiểm thử tải thành công 50 CV nộp đồng thời: không xảy ra nghẽn hàng đợi SQS, không có request bị timeout 504.
-- [ ] Không có lỗ hổng bảo mật nghiêm trọng (Critical/High) từ công cụ quét mã độc và kiểm toán IAM.
+Trạng thái tại ngày cập nhật 08/12/2026; chỉ hoàn tất Feature Freeze `v1.0.0` sau khi xử lý các mục còn mở:
+
+- [ ] Chứng minh 100% test case P0/P1 trong toàn bộ ma trận PASS; các suite local đã chạy không thay thế phần E2E UI/live còn thiếu.
+- [ ] Đo code coverage cho PII, Rubric Scoring và Idempotency; ngưỡng yêu cầu từ 85% trở lên chưa có báo cáo coverage mới.
+- [x] Mô phỏng local 50 workflow đồng thời đạt 50/50, không lỗi/rơi và có 50 WebSocket push; kết quả này không đại diện tải AWS.
+- [ ] Chạy `k6`/live load trên AWS hoặc ghi rõ ngoại lệ được chủ dự án chấp thuận; hiện chưa chạy.
+- [ ] Hoàn tất ba lượt demo trực tiếp liên tiếp trên Website; chưa có bằng chứng cho Stage 5.
+- [ ] Rà soát findings Critical/High bằng công cụ quét phù hợp và xác nhận IAM; security regression local 27/27 không thay thế scan toàn hệ thống.
+- [ ] Chạy lại `tests/e2e/run-live-e2e.ps1` nếu được cấp phép, sau khi xác nhận chi phí và tài khoản mục tiêu.
+- [ ] Người dùng xác nhận trước khi tạo commit/release tag `v1.0.0`; tag chưa được tạo.
+
+Feature Freeze chưa được đánh dấu hoàn tất khi các mục thủ công/chưa xác minh ở trên còn mở.
 

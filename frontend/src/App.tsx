@@ -55,9 +55,9 @@ const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   }
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <div style={{ minHeight: '100vh', width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
       <Navbar />
-      <div style={{ flex: 1 }}>{children}</div>
+      <div style={{ flex: 1, width: '100%', minWidth: 0 }}>{children}</div>
       <Footer />
     </div>
   );

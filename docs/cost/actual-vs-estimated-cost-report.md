@@ -1,0 +1,111 @@
+# Báo cáo đối chiếu chi phí thực tế và dự toán
+
+- **Ngày kiểm tra:** 08/12/2026
+- **AWS account:** `145443242997`
+- **Region kiểm tra tài nguyên:** `us-east-1`
+- **Phạm vi:** kiểm tra chỉ đọc; không triển khai, sửa đổi hoặc xóa tài nguyên AWS.
+- **Nguồn dự toán:** [cost-estimation.md](cost-estimation.md), lập theo AWS Pricing Calculator ngày 30/10/2026.
+
+## Tóm tắt điều hành
+
+1. Cost Explorer trả về tổng cộng tự cộng từ các nhóm dịch vụ xấp xỉ **$0.00** cho tháng 11/2026 (không làm tròn: `-$0.000001446`). Kỳ tháng 11 được đánh dấu `Estimated=false`.
+2. Kỳ 01–08/12/2026 có tổng nhóm dịch vụ xấp xỉ **$0.00** (không làm tròn: `-$0.0000011953`) và được đánh dấu `Estimated=true`; đây là dữ liệu tháng chưa hoàn tất, không phải số chốt.
+3. AWS Budgets trả về `ActualSpend=$0.00` và `ForecastedSpend=$43.183` cho cả ba budget được liệt kê. Theo xác nhận của người dùng, `Car-Service` $40/tháng thuộc một dự án khác; chỉ `cv-portal-monthly-budget` $10/tháng gắn với dự án `cv-portal`. Do các budget dùng chung AWS account và không có `CostFilters`, forecast giống nhau là mức dự báo cấp account, không phải dự báo riêng của `cv-portal` và không chứng minh budget $10 của dự án bị vượt. Forecast cũng không phải chi phí thực tế đã phát sinh.
+4. Không có NAT Gateway, VPC không mặc định hoặc WAF Web ACL nào trong `us-east-1`. Chỉ thấy default VPC; 26 Lambda thuộc `cv-portal-dev-` đều không gắn VPC.
+5. Chưa thể kết luận chi phí riêng của ứng dụng khớp dự toán: Cost Explorer đang được đối chiếu ở cấp account, có khoản Data Transfer âm bù các khoản dương, và kết quả không chứng minh được phân bổ theo tag ứng dụng.
+
+## Đối chiếu Cost Explorer với dự toán
+
+Các khoảng ngày dưới đây dùng ngày kết thúc `End` độc quyền theo API Cost Explorer.
+
+| Kỳ / kịch bản | Cost Explorer, nhóm theo dịch vụ | Dự toán hiện có | Diễn giải |
+|---|---:|---:|---|
+| Tháng 11/2026, `Estimated=false` | Tổng tự cộng các nhóm: `-$0.000001446` (làm tròn $0.00) | Demo 100 CV/tháng: $18.63/tháng | Số liệu account-wide, không được phân bổ chắc chắn cho riêng ứng dụng. |
+| 01–08/12/2026, `Estimated=true` | Tổng tự cộng các nhóm: `-$0.0000011953` (làm tròn $0.00) | Production SMB 2.000 CV/tháng: $28.08/tháng | Tháng chưa hoàn tất; không so sánh như hóa đơn cuối kỳ. |
+| Mục tiêu Workshop trong kế hoạch Phase 5 | Chưa xác nhận được chi phí riêng của workload Workshop | Dưới $2.00/tháng | Đây là mục tiêu khác với kịch bản Demo 100 CV/tháng $18.63; cần thống nhất workload và giả định trước khi nghiệm thu. |
+
+Dự toán Demo $18.63/tháng và Production SMB $28.08/tháng là số trong AWS Pricing Calculator, không phải hóa đơn. Tài liệu dự toán giả định lần lượt 100 và 2.000 CV/tháng, trong đó phần Bedrock được tính $11.70/tháng cho cả hai kịch bản. Vì vậy, số liệu account-wide gần $0 không chứng minh ứng dụng đạt mục tiêu dưới $2/tháng hoặc có tải tương đương với các kịch bản trên.
+
+### Dịch vụ có số tiền khác 0 được trả về
+
+- **Tháng 11:** Amazon ECR `$0.0324734151`; EC2 - Other `$0.0021560009`; AWS Data Transfer `-$0.0346382177`. Tổng nhóm dịch vụ là `-$0.000001446`.
+- **Tháng 12 MTD:** EC2 - Other `$0.0001997445`; AWS Data Transfer `-$0.000203094`. Tổng nhóm dịch vụ là `-$0.0000011953`.
+
+Cost Explorer trả về Data Transfer âm. Bằng chứng đã thu thập không xác định nguyên nhân của khoản âm, nên báo cáo không gán khoản này cho credit, refund hay điều chỉnh cụ thể. Các khoản khác nhỏ hơn `$0.0001` không liệt kê ở trên.
+
+## AWS Budgets đang hoạt động
+
+| Tên budget | Hạn mức tháng | ActualSpend | ForecastedSpend | Ngưỡng thông báo trả về |
+|---|---:|---:|---:|---|
+| `Car-Service` | $40 | $0.00 | $43.183 | Actual: 25%, 50%, 100% |
+| `MonthlyCostBudget-ap-southeast-1-1796096367787-VyegqWfOujFf` | $45 | $0.00 | $43.183 | Actual: 80%; forecast: 100% |
+| `cv-portal-monthly-budget` | $10 | $0.00 | $43.183 | Actual: 50%, 80% |
+
+Người dùng xác nhận budget `Car-Service` $40/tháng thuộc một dự án khác dùng chung account; chỉ `cv-portal-monthly-budget` $10/tháng là của `cv-portal`. Cả ba budget không có `CostFilters` và cùng hiển thị forecast `$43.183`, nên đây là forecast dùng chung ở cấp account, không thể quy toàn bộ cho `cv-portal`. Budget `$45` không được quy cho `cv-portal` trong báo cáo này.
+
+Các trạng thái budget/notification được trả về là `HEALTHY`/`OK`. Budget `cv-portal-monthly-budget` có ngưỡng thông báo `ACTUAL` 50% và 80%, nhưng không có ngưỡng `FORECASTED`. Kết quả `describe-notifications-for-budget` không có thông tin subscriber/email, do đó chưa xác minh được người nhận hoặc việc gửi email thực tế.
+
+**Theo dõi:** xác minh forecast account-wide `$43.183`, subscriber và việc gửi thông báo trong AWS Billing Console; không xem đó là vượt dự toán riêng của `cv-portal`.
+
+## Tài nguyên và cấu hình FinOps được kiểm tra trực tiếp
+
+### Mạng và WAF
+
+- NAT Gateway tại `us-east-1`: **0**.
+- VPC: chỉ có default VPC `vpc-06df35c7b45251ab2`; không thấy VPC ứng dụng riêng.
+- Lambda `cv-portal-dev-`: **26 hàm**, không hàm nào gắn VPC; bộ nhớ 128–512 MB, timeout 10–900 giây (các timeout dài thuộc một số custom-resource handlers).
+- WAF Web ACL: không có ACL `REGIONAL` hoặc `CLOUDFRONT` được trả về tại lần kiểm tra.
+- Mã cấu hình mặc định stage `dev`; WAF chỉ bật khi `ENABLE_WAF=true` hoặc stage là `prod` ([environment.ts](../../infra/config/environment.ts#L47-L56)). Kết quả AWS trực tiếp phù hợp với môi trường dev hiện không có ACL.
+
+### Vòng đời lưu trữ và log
+
+Bucket `cv-portal-dev-quarantine-145443242997` có các rule đã bật:
+
+- Hủy multipart upload chưa hoàn tất sau 1 ngày.
+- Xóa object trong `quarantine/error/` sau 1 ngày.
+- Xóa object trong `verified/` sau 90 ngày.
+
+DynamoDB table `cv-portal-dev-main-table` có TTL **ENABLED** trên thuộc tính `expire_at`.
+
+Có 25 CloudWatch log groups mang tiền tố `/aws/lambda/cv-portal-dev-`:
+
+- 11 nhóm có retention 14 ngày.
+- 2 nhóm có retention 1 ngày.
+- 12 nhóm không có `retentionInDays`; log có thể được lưu vô thời hạn cho đến khi chính sách được cấu hình.
+
+Các nhóm không có retention gồm `ai-review`, `applications`, `health-check`, `jobs`, `notification-dispatcher`, `notifications-api`, `post-confirmation`, `users` và một số custom-resource handlers. Đây là cơ hội giảm tích lũy dung lượng log; không thay đổi cấu hình trong lần audit này.
+
+## Kiểm soát chi phí ở cấp mã nguồn
+
+Các mục dưới đây là bằng chứng từ code, không phải số đo billing:
+
+- **Tái sử dụng văn bản đã khử định danh khi chấm lại:** resolve kiểm tra `verified/<applicationId>/sanitized.txt` và trả lại key đã có để đi tiếp sang bước scoring, thay vì chạy lại OCR khi file tồn tại ([resolve/index.ts](../../backend/functions/pipeline/resolve/index.ts#L109-L153)).
+- **Giới hạn chấm lại:** tối đa 3 lần mỗi giờ trên mỗi hồ sơ; bộ đếm có TTL một giờ trong DynamoDB ([ai-review/index.ts](../../backend/functions/api/ai-review/index.ts#L524-L552)). Đây là giới hạn cho thao tác rescore, không phải giới hạn tổng số lần gọi AI trên toàn hệ thống.
+- **Bedrock:** model mặc định là Claude Haiku 4.5; scoring đặt `maxTokens=4096`, `temperature=0.1` và có một lần tự sửa khi đầu ra không qua kiểm tra schema ([bedrock-client.ts](../../backend/shared/ai/bedrock-client.ts#L11-L12), [bedrock-client.ts](../../backend/shared/ai/bedrock-client.ts#L120-L175)). Lần thử lại có thể phát sinh thêm token; cần theo dõi usage thực tế.
+- **Giới hạn đầu ra prompt:** yêu cầu JSON hợp lệ, giới hạn độ dài một số trường và số câu hỏi đề xuất ([prompts.ts](../../backend/shared/ai/prompts.ts#L43-L52)).
+
+## Kết luận và khuyến nghị
+
+1. **Theo dõi forecast đúng phạm vi:** forecast `$43.183` hiện là mức dùng chung account, không phải chi phí riêng của `cv-portal`; dùng cost allocation tags hoặc scope phù hợp để theo dõi riêng trước khi kết luận về ngân sách dự án.
+2. **Đối chiếu budget với tài liệu:** tài liệu dự toán mô tả budget Demo $10 và Production $35. Người dùng xác nhận budget `Car-Service` $40 thuộc dự án khác; chỉ `cv-portal-monthly-budget` $10 là của `cv-portal`. Không quy budget $45 cho dự án này khi chưa xác minh; đối chiếu cấu hình và thông báo trong Billing Console.
+3. **Hoàn thiện retention:** cấu hình retention phù hợp cho 12 log groups chưa có thời hạn; đánh giá rủi ro lưu trữ và yêu cầu điều tra trước khi chọn số ngày.
+4. **Tách chi phí theo ứng dụng:** kiểm tra và bật cost allocation tags phù hợp (ví dụ project/stage), sau đó dùng báo cáo theo tag để so sánh workload `cv-portal-dev` với dự toán. Hiện số liệu account-wide và khoản Data Transfer âm khiến việc đối chiếu riêng ứng dụng chưa đáng tin cậy.
+5. **Hợp nhất mục tiêu Workshop:** giải thích rõ vì sao Phase 5 đặt mục tiêu dưới $2/tháng trong khi Calculator Demo 100 CV/tháng là $18.63/tháng; nêu rõ giả định về CV, Bedrock, Free Tier và khoảng thời gian đo trước khi chốt kết quả.
+6. **Theo dõi unit cost:** sau khi có cost allocation và dữ liệu số CV đã xử lý, tính chi phí trên mỗi CV từ usage thực tế; không suy ra unit cost từ kỳ billing hiện tại gần $0.
+
+## Phương pháp và giới hạn
+
+- Đọc chỉ `Cost Explorer`, `AWS Budgets`, `S3 lifecycle`, `DynamoDB TTL`, `Lambda`, `CloudWatch Logs`, `EC2 VPC/NAT` và `WAFv2` tại AWS account/region nêu đầu báo cáo.
+- Tháng 11 là kỳ hoàn tất theo cờ `Estimated=false`; tháng 12 là kỳ MTD chưa hoàn tất theo cờ `Estimated=true`.
+- Cost Explorer được nhóm theo dịch vụ, không phải theo tag ứng dụng. Số gần $0 là tổng tự cộng từ các nhóm dịch vụ; số liệu có khoản âm nên không dùng để khẳng định tổng chi phí riêng của ứng dụng.
+- Không triển khai, sửa đổi, xóa tài nguyên hoặc thay đổi budget trong quá trình kiểm tra.
+
+## Nguồn nội bộ
+
+- [Dự toán chi phí](cost-estimation.md)
+- [Kế hoạch kiểm thử Phase 5](../plan/phase-5-testing.md#L8-L8)
+- [Cấu hình môi trường và WAF](../../infra/config/environment.ts#L47-L56)
+- [Resolve/rescore cache](../../backend/functions/pipeline/resolve/index.ts#L109-L153)
+- [Giới hạn rescore](../../backend/functions/api/ai-review/index.ts#L524-L552)
+- [Cấu hình Bedrock scoring](../../backend/shared/ai/bedrock-client.ts#L120-L175)
+- [Ràng buộc đầu ra AI](../../backend/shared/ai/prompts.ts#L43-L52)

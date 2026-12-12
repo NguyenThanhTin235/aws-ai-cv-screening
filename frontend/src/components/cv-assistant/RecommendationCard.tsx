@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatCvSection } from '../../utils/viLabels';
 import type { RecommendationDecisionState, RecommendationItem } from '../../types';
 
 interface RecommendationCardProps {
@@ -69,7 +70,7 @@ export const RecommendationCard: React.FC<RecommendationCardProps> = ({
     <article className={cardClass}>
       <div className="cva-rec-meta">
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <span className="cva-pill cva-pill-original">{recommendation.section}</span>
+          <span className="cva-pill cva-pill-original">{formatCvSection(recommendation.section)}</span>
           <span
             className={`cva-pill ${
               recommendation.priority === 'CRITICAL' || recommendation.priority === 'HIGH'

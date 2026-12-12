@@ -1,3 +1,4 @@
+import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
@@ -8,6 +9,10 @@ import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
+import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as cloudtrail from 'aws-cdk-lib/aws-cloudtrail';
 import { EnvironmentConfig } from '../../config/environment';
@@ -19,6 +24,11 @@ export interface ObservabilityStackProps extends cdk.StackProps {
   cvQueue: sqs.IQueue;
   cvDlq: sqs.IQueue;
   stateMachine?: sfn.IStateMachine;
+  mainTable?: dynamodb.ITable;
+  encryptionKey?: kms.IKey;
+  notificationQueue?: sqs.IQueue;
+  notificationDlq?: sqs.IQueue;
+  monitoredFunctions?: lambda.IFunction[];
 }
 
 export class ObservabilityStack extends cdk.Stack {
@@ -26,6 +36,8 @@ export class ObservabilityStack extends cdk.Stack {
   public readonly dlqAlarm: cloudwatch.Alarm;
   public readonly api5xxAlarm: cloudwatch.Alarm;
   public readonly sfnFailedAlarm?: cloudwatch.Alarm;
+  public readonly notificationDlqAlarm?: cloudwatch.Alarm;
+  public readonly lambdaErrorsAlarm?: cloudwatch.Alarm;
   public readonly alertTopic: sns.Topic;
   public readonly auditTrailBucket: s3.Bucket;
   public readonly auditTrail: cloudtrail.Trail;
@@ -33,7 +45,7 @@ export class ObservabilityStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ObservabilityStackProps) {
     super(scope, id, props);
 
-    const { config, restApi, healthFunction, cvQueue, cvDlq, stateMachine } = props;
+    const { config, restApi, healthFunction, cvQueue, cvDlq, stateMachine, mainTable, encryptionKey, notificationQueue, notificationDlq, monitoredFunctions } = props;
 
     // 1. CloudWatch Dashboard
     this.dashboard = new cloudwatch.Dashboard(this, 'SystemDashboard', {
@@ -112,6 +124,32 @@ export class ObservabilityStack extends cdk.Stack {
       displayName: 'CloudJob AI Screening Portal Ops Alerts'
     });
     this.alertTopic.addSubscription(new subscriptions.EmailSubscription(config.opsAlertEmail));
+
+    if (mainTable && notificationQueue) {
+      const backendDir = path.join(__dirname, '../../../backend');
+      const opsAlertIngestor = new nodejs.NodejsFunction(this, 'OpsAlertIngestorFunction', {
+        functionName: `${config.projectName}-${config.stage}-ops-alert-ingestor`,
+        runtime: lambda.Runtime.NODEJS_20_X,
+        architecture: lambda.Architecture.ARM_64,
+        projectRoot: backendDir,
+        depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+        entry: path.join(backendDir, 'functions/worker/ops-alert-ingestor/index.ts'),
+        timeout: cdk.Duration.seconds(15),
+        memorySize: 256,
+        logRetention: logs.RetentionDays.TWO_WEEKS,
+        environment: {
+          TABLE_NAME: mainTable.tableName,
+          STAGE: config.stage,
+          NOTIFICATION_QUEUE_URL: notificationQueue.queueUrl
+        },
+        bundling: { minify: true, sourceMap: false, target: 'node20' }
+      });
+      mainTable.grantReadWriteData(opsAlertIngestor);
+      notificationQueue.grantSendMessages(opsAlertIngestor);
+      if (encryptionKey) encryptionKey.grantEncryptDecrypt(opsAlertIngestor);
+      this.alertTopic.addSubscription(new subscriptions.LambdaSubscription(opsAlertIngestor));
+    }
+
     const snsAction = new cwActions.SnsAction(this.alertTopic);
 
     this.dlqAlarm = new cloudwatch.Alarm(this, 'DlqMessagesAlarm', {
@@ -135,6 +173,44 @@ export class ObservabilityStack extends cdk.Stack {
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
     });
     this.api5xxAlarm.addAlarmAction(snsAction);
+
+    if (notificationDlq) {
+      this.notificationDlqAlarm = new cloudwatch.Alarm(this, 'NotificationDlqMessagesAlarm', {
+        alarmName: `${config.projectName}-${config.stage}-notification-dlq-not-empty`,
+        alarmDescription: 'Alert when failed notification messages accumulate in the notification DLQ',
+        metric: notificationDlq.metricApproximateNumberOfMessagesVisible({ statistic: 'Maximum', period: cdk.Duration.minutes(1) }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
+      });
+      this.notificationDlqAlarm.addAlarmAction(snsAction);
+    }
+
+    if (monitoredFunctions?.length) {
+      const batchSize = 10;
+      for (let offset = 0; offset < monitoredFunctions.length; offset += batchSize) {
+        const chunkIndex = Math.floor(offset / batchSize);
+        const functionBatch = monitoredFunctions.slice(offset, offset + batchSize);
+        const usingMetrics: Record<string, cloudwatch.IMetric> = {};
+        functionBatch.forEach((fn, index) => {
+          usingMetrics[`m${index}`] = fn.metricErrors({ statistic: 'Sum', period: cdk.Duration.minutes(1) });
+        });
+        const expression = `SUM([${Object.keys(usingMetrics).join(',')}])`;
+        const alarm = new cloudwatch.Alarm(this, chunkIndex === 0 ? 'AggregateLambdaErrorsAlarm' : `AggregateLambdaErrorsAlarm${chunkIndex + 1}`, {
+          alarmName: `${config.projectName}-${config.stage}-lambda-errors${chunkIndex === 0 ? '' : `-${chunkIndex + 1}`}`,
+          alarmDescription: 'Alert when any monitored Lambda in this group reports one or more errors in a minute',
+          metric: new cloudwatch.MathExpression({ expression, usingMetrics, period: cdk.Duration.minutes(1), label: 'Aggregate Lambda Errors' }),
+          threshold: 1,
+          evaluationPeriods: 1,
+          comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+          treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
+        });
+        alarm.addAlarmAction(snsAction);
+        alarm.addOkAction(snsAction);
+        if (chunkIndex === 0) this.lambdaErrorsAlarm = alarm;
+      }
+    }
 
     if (stateMachine) {
       const sfnFailed = stateMachine.metricFailed({

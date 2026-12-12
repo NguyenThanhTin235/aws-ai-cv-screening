@@ -22,6 +22,7 @@ import {
   FileTextIcon
 } from '../components/common/Icons';
 import { validateCvFile } from '../utils/validators';
+import { formatCvVersionType } from '../utils/viLabels';
 import { api } from '../services/api';
 
 export const JobDetail: React.FC = () => {
@@ -779,24 +780,39 @@ export const JobDetail: React.FC = () => {
           {/* Related Jobs */}
           {relatedJobs.length > 0 && (
             <div className="jd-section-card">
-              <h2 className="jd-section-title">Việc làm liên quan</h2>
-              {relatedJobs.map((rel) => (
-                <Link
-                  key={rel.id}
-                  to={`/jobs/${rel.id}`}
-                  className="jd-related-job-item"
-                >
-                  <div style={{ fontSize: '14px', fontWeight: '700', color: 'var(--color-on-surface)', marginBottom: '4px' }}>
-                    {rel.title}
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--color-outline)', marginBottom: '6px' }}>
-                    {rel.companyName}
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#059669', fontWeight: '700' }}>
-                    {rel.salaryText}
-                  </div>
+              <div className="jd-related-header">
+                <h2 className="jd-section-title" style={{ marginBottom: 0, paddingBottom: 0, borderBottom: 'none' }}>
+                  Việc làm liên quan
+                </h2>
+                <Link to="/" className="jd-related-view-all">
+                  Xem tất cả
                 </Link>
-              ))}
+              </div>
+              <div className="jd-related-list">
+                {relatedJobs.map((rel) => {
+                  const shortLoc =
+                    typeof rel.location === 'string'
+                      ? rel.location.split('•')[0].split(',').pop()?.trim() || rel.location
+                      : 'Toàn quốc';
+                  return (
+                    <Link
+                      key={rel.id}
+                      to={`/jobs/${rel.id}`}
+                      className="jd-related-job-item"
+                    >
+                      <CompanyAvatar name={rel.companyName} size={40} />
+                      <div className="jd-related-job-body">
+                        <div className="jd-related-job-title">{rel.title}</div>
+                        <div className="jd-related-job-company">{rel.companyName}</div>
+                        <div className="jd-related-job-meta">
+                          <span className="jd-related-salary-pill">{rel.salaryText}</span>
+                          <span className="jd-related-loc-pill">{shortLoc}</span>
+                        </div>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           )}
         </aside>
@@ -968,7 +984,7 @@ export const JobDetail: React.FC = () => {
                         Gợi ý: Bạn có phiên bản đã tối ưu riêng cho vị trí này ({optimizedForThisJob[0].versionId}).
                       </div>
                     )}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '8px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '8px', marginBottom: '8px' }}>
                       <div>
                         <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
                           Hồ sơ CV
@@ -1003,7 +1019,7 @@ export const JobDetail: React.FC = () => {
                           {vaultVersions.length > 0 ? (
                             vaultVersions.map((v) => (
                               <option key={v.versionId} value={v.versionId}>
-                                {v.versionId} - {v.versionType === 'ORIGINAL' ? 'Bản gốc' : v.versionType === 'JOB_OPTIMIZED' ? 'Tối ưu theo Job' : v.versionType === 'GENERAL_IMPROVED' ? 'Cải thiện tổng thể' : 'Bản khôi phục'}
+                                {v.versionId} - {formatCvVersionType(v.versionType)}
                                 {v.targetJobId === job.id ? ' (Phù hợp vị trí này)' : ''}
                               </option>
                             ))

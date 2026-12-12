@@ -1,6 +1,12 @@
 import {
   HealthStatus,
   UserProfile,
+  UserRole,
+  ManagedAccount,
+  RoleMatrixData,
+  AccountAuditItem,
+  CompanyMember,
+  CompanyInvitation,
   ApiResponse,
   AIEvaluation,
   EvalVersion,
@@ -31,7 +37,15 @@ import {
   JobSpecificOptimizationResult,
   RecommendationItem,
   RecommendationDecisionState,
-  CvVersionComparison
+  CvVersionComparison,
+  MonitoringRange,
+  MonitoringInfrastructureData,
+  MonitoringAlarm,
+  MonitoringIncident,
+  AiPipelineSummary,
+  MonitoringExecution,
+  CloudTrailMonitorEvent,
+  FinOpsSummary
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -859,8 +873,76 @@ class ApiService {
     return res.data;
   }
 
-  public async getAdminOverview(): Promise<AdminOverviewData> {
-    const res = await this.request<ApiResponse<AdminOverviewData>>('/api/v1/admin/overview');
+  public async getAdminOverview(range?: MonitoringRange): Promise<AdminOverviewData> {
+    const query = range ? `?range=${range}` : '';
+    const res = await this.request<ApiResponse<AdminOverviewData>>(`/api/v1/admin/overview${query}`);
+    return res.data;
+  }
+
+  private monitoringQuery(values: Record<string, string | undefined>): string {
+    const query = new URLSearchParams();
+    Object.entries(values).forEach(([key, value]) => { if (value) query.set(key, value); });
+    const text = query.toString();
+    return text ? `?${text}` : '';
+  }
+
+  public async getMonitoringInfrastructure(params: { range: MonitoringRange; service?: string; functionName?: string }): Promise<MonitoringInfrastructureData> {
+    const res = await this.request<ApiResponse<MonitoringInfrastructureData>>(`/api/v1/admin/monitoring/infrastructure${this.monitoringQuery(params)}`);
+    return res.data;
+  }
+
+  public async getMonitoringAlarms(state?: string): Promise<{ alarms: MonitoringAlarm[]; cachedAt?: string; stale?: boolean; warnings?: string[] }> {
+    const res = await this.request<ApiResponse<{ alarms: MonitoringAlarm[]; cachedAt?: string; stale?: boolean; warnings?: string[] }>>(`/api/v1/admin/monitoring/alarms${this.monitoringQuery({ state })}`);
+    return res.data;
+  }
+
+  public async getMonitoringAlarmHistory(alarmName: string): Promise<{ history: Array<Record<string, unknown>>; cachedAt?: string; stale?: boolean }> {
+    const res = await this.request<ApiResponse<{ history: Array<Record<string, unknown>>; cachedAt?: string; stale?: boolean }>>(`/api/v1/admin/monitoring/alarms/${encodeURIComponent(alarmName)}/history`);
+    return res.data;
+  }
+
+  public async getMonitoringIncidents(params: { status?: string; severity?: string } = {}): Promise<MonitoringIncident[]> {
+    const res = await this.request<ApiResponse<MonitoringIncident[]>>(`/api/v1/admin/monitoring/incidents${this.monitoringQuery(params)}`);
+    return res.data || [];
+  }
+
+  public async updateMonitoringIncident(incidentId: string, payload: { status: string; assignee?: string; resolutionNote?: string }): Promise<{ incidentId: string; status: string; updatedAt: string }> {
+    const res = await this.request<ApiResponse<{ incidentId: string; status: string; updatedAt: string }>>(`/api/v1/admin/monitoring/incidents/${encodeURIComponent(incidentId)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+    return res.data;
+  }
+
+  public async getMonitoringDlqHistory(): Promise<{ history: Array<Record<string, unknown>>; moveTasks: Array<Record<string, unknown>> }> {
+    const res = await this.request<ApiResponse<{ history: Array<Record<string, unknown>>; moveTasks: Array<Record<string, unknown>> }>>('/api/v1/admin/monitoring/dlq/history');
+    return res.data;
+  }
+
+  public async getAiPipelineSummary(range: MonitoringRange): Promise<AiPipelineSummary> {
+    const res = await this.request<ApiResponse<AiPipelineSummary>>(`/api/v1/admin/monitoring/ai-pipeline/summary${this.monitoringQuery({ range })}`);
+    return res.data;
+  }
+
+  public async getAiPipelineExecutions(statusFilter?: string): Promise<{ executions: MonitoringExecution[]; cachedAt?: string; stale?: boolean }> {
+    const res = await this.request<ApiResponse<{ executions: MonitoringExecution[]; cachedAt?: string; stale?: boolean }>>(`/api/v1/admin/monitoring/ai-pipeline/executions${this.monitoringQuery({ statusFilter })}`);
+    return res.data;
+  }
+
+  public async getAiPipelineTrace(params: { executionArn?: string; applicationId?: string }): Promise<Record<string, unknown>> {
+    const res = await this.request<ApiResponse<Record<string, unknown>>>(`/api/v1/admin/monitoring/ai-pipeline/trace${this.monitoringQuery(params)}`);
+    return res.data;
+  }
+
+  public async getCloudTrailEvents(params: { startTime?: string; endTime?: string; filterType?: string; filterValue?: string; nextToken?: string }): Promise<{ events: CloudTrailMonitorEvent[]; nextToken: string | null; cachedAt?: string; stale?: boolean }> {
+    const res = await this.request<ApiResponse<{ events: CloudTrailMonitorEvent[]; nextToken: string | null; cachedAt?: string; stale?: boolean }>>(`/api/v1/admin/monitoring/security/cloudtrail${this.monitoringQuery(params)}`);
+    return res.data;
+  }
+
+  public async getMonitoringOpsAudit(params: { actorId?: string; action?: string } = {}): Promise<Array<Record<string, unknown>>> {
+    const res = await this.request<ApiResponse<Array<Record<string, unknown>>>>(`/api/v1/admin/monitoring/ops-audit${this.monitoringQuery(params)}`);
+    return res.data || [];
+  }
+
+  public async getFinOpsSummary(forceRefresh = false): Promise<FinOpsSummary> {
+    const res = await this.request<ApiResponse<FinOpsSummary>>(`/api/v1/admin/monitoring/finops${this.monitoringQuery({ forceRefresh: forceRefresh ? 'true' : undefined })}`);
     return res.data;
   }
 
@@ -884,20 +966,26 @@ class ApiService {
     return res.data;
   }
 
-  public async getAdminDlqMessages(): Promise<{
+  public async getAdminDlqMessages(queue: 'cv' | 'notification' = 'cv'): Promise<{
+    queueKey: 'cv' | 'notification';
+    queueName: string;
     approximateCount: number;
     inFlightCount: number;
+    visibilityTimeoutSec: number;
     messages: DlqMessageItem[];
   }> {
-    const res = await this.request<ApiResponse<any>>('/api/v1/admin/dlq/messages');
+    const res = await this.request<ApiResponse<any>>(`/api/v1/admin/dlq/messages?queue=${queue}`);
     return res.data;
   }
 
   public async redriveDlq(payload: {
     mode?: 'ALL';
+    queue?: 'cv' | 'notification';
+    reason?: string;
+    messageId?: string;
     receiptHandle?: string;
     body?: string;
-  }): Promise<{ message: string; movedCount?: number; taskHandle?: string }> {
+  }): Promise<{ message: string; movedCount?: number; taskHandle?: string; auditId?: string }> {
     const res = await this.request<ApiResponse<any>>('/api/v1/admin/dlq/redrive', {
       method: 'POST',
       body: JSON.stringify(payload)
@@ -906,9 +994,13 @@ class ApiService {
   }
 
   public async deleteDlqMessage(payload: {
+    queue?: 'cv' | 'notification';
     receiptHandle?: string;
+    messageId?: string;
+    reason?: string;
     purgeAll?: boolean;
-  }): Promise<{ deleted?: boolean; purged?: boolean }> {
+    confirmQueueName?: string;
+  }): Promise<{ deleted?: boolean; purged?: boolean; auditId?: string }> {
     const res = await this.request<ApiResponse<any>>('/api/v1/admin/dlq/messages', {
       method: 'DELETE',
       body: JSON.stringify(payload)
@@ -1038,6 +1130,110 @@ class ApiService {
         method: 'DELETE'
       }
     );
+    return res.data;
+  }
+
+  public async getMyPermissions(): Promise<{
+    userId: string; email: string; fullName: string; role: UserRole; platformRole: string;
+    companyId?: string; companyRole?: string; accountStatus: string; permissions: string[]; tokenVersion: number;
+  }> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/users/me/permissions');
+    return res.data;
+  }
+
+  public async logoutAllDevices(): Promise<{ loggedOutEverywhere: boolean }> {
+    const res = await this.request<ApiResponse<{ loggedOutEverywhere: boolean }>>('/api/v1/users/me/logout-all', { method: 'POST' });
+    return res.data;
+  }
+
+  public async getAccounts(params: { role?: string; status?: string; q?: string } = {}): Promise<ManagedAccount[]> {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, value); });
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    const res = await this.request<ApiResponse<ManagedAccount[]>>(`/api/v1/admin/accounts${suffix}`);
+    return res.data || [];
+  }
+
+  public async getAccount(userId: string): Promise<ManagedAccount & { memberships?: unknown[]; auditLogs?: AccountAuditItem[] }> {
+    const res = await this.request<ApiResponse<any>>(`/api/v1/admin/accounts/${encodeURIComponent(userId)}`);
+    return res.data;
+  }
+
+  public async createAdminAccount(payload: { email: string; fullName: string; platformRole: string; reason: string }): Promise<ManagedAccount> {
+    const res = await this.request<ApiResponse<ManagedAccount>>('/api/v1/admin/accounts/admin', { method: 'POST', body: JSON.stringify(payload) });
+    return res.data;
+  }
+
+  public async updateAccountStatus(userId: string, status: 'ACTIVE' | 'SUSPENDED', reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/admin/accounts/${encodeURIComponent(userId)}/status`, { method: 'PATCH', body: JSON.stringify({ status, reason }) });
+    return res.data;
+  }
+
+  public async updateAccountRole(userId: string, platformRole: string, reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/admin/accounts/${encodeURIComponent(userId)}/role`, { method: 'PATCH', body: JSON.stringify({ platformRole, reason }) });
+    return res.data;
+  }
+
+  public async forceLogoutAccount(userId: string, reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/admin/accounts/${encodeURIComponent(userId)}/force-logout`, { method: 'POST', body: JSON.stringify({ reason }) });
+    return res.data;
+  }
+
+  public async requestAccountPasswordReset(userId: string, reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/admin/accounts/${encodeURIComponent(userId)}/reset-password`, { method: 'POST', body: JSON.stringify({ reason }) });
+    return res.data;
+  }
+
+  public async getRoleMatrix(): Promise<RoleMatrixData> {
+    const res = await this.request<ApiResponse<RoleMatrixData>>('/api/v1/admin/roles');
+    return res.data;
+  }
+
+  public async updateRolePermissions(roleCode: string, permissions: string[], reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/admin/roles/${encodeURIComponent(roleCode)}/permissions`, { method: 'PUT', body: JSON.stringify({ permissions, reason }) });
+    return res.data;
+  }
+
+  public async getAccountAuditLogs(params: { targetUserId?: string; actorId?: string } = {}): Promise<AccountAuditItem[]> {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, value); });
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    const res = await this.request<ApiResponse<AccountAuditItem[]>>(`/api/v1/admin/audit-logs${suffix}`);
+    return res.data || [];
+  }
+
+  public async getCompanyMembers(companyId: string): Promise<CompanyMember[]> {
+    const res = await this.request<ApiResponse<CompanyMember[]>>(`/api/v1/companies/${encodeURIComponent(companyId)}/members`);
+    return res.data || [];
+  }
+
+  public async getCompanyInvitations(companyId: string): Promise<CompanyInvitation[]> {
+    const res = await this.request<ApiResponse<CompanyInvitation[]>>(`/api/v1/companies/${encodeURIComponent(companyId)}/invitations`);
+    return res.data || [];
+  }
+
+  public async inviteCompanyMember(companyId: string, payload: { email: string; companyRole: string; reason: string }): Promise<CompanyInvitation> {
+    const res = await this.request<ApiResponse<CompanyInvitation>>(`/api/v1/companies/${encodeURIComponent(companyId)}/invitations`, { method: 'POST', body: JSON.stringify(payload) });
+    return res.data;
+  }
+
+  public async acceptCompanyInvitation(inviteId: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/companies/invitations/${encodeURIComponent(inviteId)}/accept`, { method: 'POST', body: JSON.stringify({}) });
+    return res.data;
+  }
+
+  public async updateCompanyMemberRole(companyId: string, userId: string, companyRole: string, reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/companies/${encodeURIComponent(companyId)}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: JSON.stringify({ companyRole, reason }) });
+    return res.data;
+  }
+
+  public async removeCompanyMember(companyId: string, userId: string, reason: string): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/companies/${encodeURIComponent(companyId)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE', body: JSON.stringify({ reason }) });
+    return res.data;
+  }
+
+  public async updateCompanyProfile(companyId: string, payload: Record<string, string>): Promise<unknown> {
+    const res = await this.request<ApiResponse<unknown>>(`/api/v1/companies/${encodeURIComponent(companyId)}`, { method: 'PUT', body: JSON.stringify(payload) });
     return res.data;
   }
 

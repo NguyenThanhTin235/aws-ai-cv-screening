@@ -1,6 +1,7 @@
 import { S3Client, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
+import { emitPipelineMetric } from '../../../shared/monitoring/emf.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const QUARANTINE_BUCKET = process.env.QUARANTINE_BUCKET || '';
@@ -311,5 +312,12 @@ export async function resolveAndLock(rawEvent: unknown, deps: ResolveDeps = {}):
 }
 
 export const handler = async (event: unknown): Promise<ResolveResult> => {
-  return resolveAndLock(event);
+  try {
+    const result = await resolveAndLock(event);
+    if (!result.skip) emitPipelineMetric({ TasksReceived: 1 }, { applicationId: result.applicationId || '' }, 'ResolveAndLock');
+    return result;
+  } catch (error) {
+    emitPipelineMetric({ StageErrorCount: 1 }, { errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ResolveAndLock');
+    throw error;
+  }
 };

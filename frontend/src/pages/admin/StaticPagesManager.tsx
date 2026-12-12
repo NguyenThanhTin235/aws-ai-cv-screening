@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../../services/api';
 import { useSiteConfig } from '../../context/SiteConfigContext';
 import type { CmsArticleCategory, CmsArticleItem, CmsContactData } from '../../types';
+import { AdminPageHeader } from '../../components/admin/AdminPageHeader';
 
 type CmsTab = 'contact' | 'blog' | 'handbook';
 type ArticleStatusFilter = 'ALL' | 'PUBLISHED' | 'SCHEDULED' | 'DRAFT';
@@ -292,13 +293,8 @@ export const StaticPagesManager: React.FC = () => {
 
   return (
     <div>
-      <div className="ad-topbar">
-        <div>
-          <h1 className="ad-title">Cấu hình trang tĩnh</h1>
-          <p className="ad-subtitle">
-            Quản lý nội dung hiển thị tại các trang Liên hệ, Blog và Cẩm nang nghề nghiệp
-          </p>
-        </div>
+      <AdminPageHeader title="Cấu hình trang tĩnh" subtitle="Quản lý nội dung hiển thị tại các trang Liên hệ, Blog và Cẩm nang nghề nghiệp." breadcrumbs={['Quản trị', 'Cấu hình hệ thống', 'Cấu hình trang tĩnh']} />
+      <div className="ad-topbar ad-cms-toolbar">
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="ad-segmented" role="tablist" aria-label="Chọn trang tĩnh">
             <button
@@ -349,12 +345,12 @@ export const StaticPagesManager: React.FC = () => {
       {loading && <div className="ad-card">Đang tải dữ liệu trang tĩnh...</div>}
 
       {!loading && activeTab === 'contact' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))', gap: '20px' }}>
           <form className="ad-card" onSubmit={handleSaveContact}>
             <h2 style={{ margin: '0 0 16px 0', fontSize: '16px', fontWeight: 800 }}>
               Thông tin trang Liên hệ
             </h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '14px' }}>
               <div>
                 <label className="ad-form-label">Tiêu đề trang</label>
                 <input
@@ -563,7 +559,7 @@ export const StaticPagesManager: React.FC = () => {
                   setSearch(e.target.value);
                   setCurrentPage(1);
                 }}
-                style={{ minWidth: '240px' }}
+                style={{ minWidth: 0, width: 'min(280px, 100%)', flex: '1 1 220px' }}
               />
               <button
                 type="button"
@@ -767,7 +763,7 @@ export const StaticPagesManager: React.FC = () => {
             </div>
 
             <div className="ad-job-modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px' }}>
                 <div style={{ gridColumn: '1 / -1' }}>
                   <label className="ad-form-label">Tiêu đề bài viết</label>
                   <input

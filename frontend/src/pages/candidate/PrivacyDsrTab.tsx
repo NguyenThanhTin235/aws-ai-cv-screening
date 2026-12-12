@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { formatConsentPurpose, formatConsentStatus, formatDsrStatus } from '../../utils/viLabels';
 import type { PrivacyConsentsResponse } from '../../types';
 
 export const PrivacyDsrTab: React.FC = () => {
@@ -232,7 +233,7 @@ export const PrivacyDsrTab: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', color: '#334155' }}>
               {data.consentHistory.slice(0, 5).map((item) => (
                 <div key={item.SK}>
-                  {new Date(item.grantedAt).toLocaleString('vi-VN')} - {item.purpose}: {item.status}
+                  {new Date(item.grantedAt).toLocaleString('vi-VN')} - {formatConsentPurpose(item.purpose)}: {formatConsentStatus(item.status)}
                 </div>
               ))}
             </div>
@@ -286,7 +287,7 @@ export const PrivacyDsrTab: React.FC = () => {
         {data?.dsrRequests && data.dsrRequests.length > 0 && (
           <div style={{ marginBottom: '14px', padding: '10px 12px', backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #fecaca', fontSize: '12.5px' }}>
             <strong>Yêu cầu DSR đã gửi:</strong>{' '}
-            {data.dsrRequests.map((r) => `${r.requestId} (${r.status})`).join(', ')}
+            {data.dsrRequests.map((r) => `${r.requestId} (${formatDsrStatus(r.status)})`).join(', ')}
           </div>
         )}
 

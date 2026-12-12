@@ -132,6 +132,19 @@ a:hover {
   text-decoration: underline;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
 button,
 input,
 select,
@@ -150,12 +163,21 @@ input[type='range'] {
   cursor: pointer;
 }
 
+@media (max-width: 640px) {
+  button,
+  [role='button'],
+  input,
+  select {
+    max-width: 100%;
+  }
+}
+
 /* User Profile Dropdown Modal (Real Overlay) */
 .user-dropdown-menu {
   position: absolute;
   right: 0;
   top: 48px;
-  width: 320px;
+  width: min(320px, calc(100vw - 24px));
   background-color: #ffffff;
   border-radius: 8px;
   box-shadow: var(--overlay-shadow);

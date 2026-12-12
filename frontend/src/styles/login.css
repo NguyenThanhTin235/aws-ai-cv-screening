@@ -380,52 +380,6 @@
   cursor: not-allowed;
 }
 
-/* Divider with clean lines */
-.login-divider {
-  display: flex;
-  align-items: center;
-  text-align: center;
-  margin: 20px 0;
-  color: var(--muted, #636361);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.login-divider::before,
-.login-divider::after {
-  content: '';
-  flex: 1;
-  border-bottom: 1px solid var(--border, #eaeaea);
-}
-
-.login-divider span {
-  padding: 0 12px;
-}
-
-/* Google Workspace Sign-In Button */
-.login-google-btn {
-  width: 100%;
-  height: 42px;
-  background-color: #ffffff;
-  border: 1px solid var(--border, #eaeaea);
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--text, #1f201d);
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-
-.login-google-btn:hover {
-  background-color: var(--surface, #f9f9f9);
-  border-color: #d1d5db;
-}
-
 /* Register CTA Box */
 .login-register-box {
   margin-top: 20px;

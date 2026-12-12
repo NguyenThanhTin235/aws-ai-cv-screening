@@ -30,6 +30,7 @@ export interface ComputeAndApiStackProps extends cdk.StackProps {
   webSocketCallbackUrl?: string;
   webSocketManagementApiArn: string;
   webAclArn?: string;
+  monitoredPipelineFunctions?: lambda.IFunction[];
 }
 
 export class ComputeAndApiStack extends cdk.Stack {
@@ -45,6 +46,10 @@ export class ComputeAndApiStack extends cdk.Stack {
   public readonly privacyFunction: nodejs.NodejsFunction;
   public readonly dsrAnonymizeFunction: nodejs.NodejsFunction;
   public readonly adminFunction: nodejs.NodejsFunction;
+  public readonly accountsFunction: nodejs.NodejsFunction;
+  public readonly monitoringFunction: nodejs.NodejsFunction;
+  public readonly notificationQueue: sqs.Queue;
+  public readonly notificationDlq: sqs.Queue;
   public readonly webAclAssociation?: wafv2.CfnWebACLAssociation;
   public readonly distribution: cloudfront.Distribution;
 
@@ -52,6 +57,9 @@ export class ComputeAndApiStack extends cdk.Stack {
     super(scope, id, props);
 
     const { config, userPool, mainTable, quarantineBucket } = props;
+    const responseCorsEnvironment: Record<string, string> = config.stage === 'prod'
+      ? { CORS_ALLOW_ORIGIN: config.corsAllowedOrigins[0] || '' }
+      : {};
 
     // 1. Amazon API Gateway REST API (Pure Serverless - Zero VPC)
     this.restApi = new apigateway.RestApi(this, 'RestApi', {
@@ -63,7 +71,7 @@ export class ComputeAndApiStack extends cdk.Stack {
         metricsEnabled: true
       },
       defaultCorsPreflightOptions: {
-        allowOrigins: apigateway.Cors.ALL_ORIGINS,
+        allowOrigins: config.corsAllowedOrigins,
         allowMethods: apigateway.Cors.ALL_METHODS,
         allowHeaders: [
           'Content-Type',
@@ -72,18 +80,20 @@ export class ComputeAndApiStack extends cdk.Stack {
           'X-Api-Key',
           'X-Amz-Security-Token',
           'X-Trace-Id',
-          'X-Mock-User-Email',
-          'X-Mock-User-Role',
-          'X-Mock-User-Id',
-          'X-Mock-Company-Id'
+          ...(config.stage === 'prod' ? [] : [
+            'X-Mock-User-Email',
+            'X-Mock-User-Role',
+            'X-Mock-User-Id',
+            'X-Mock-Company-Id'
+          ])
         ]
       }
     });
 
     const corsGatewayResponseHeaders = {
-      'Access-Control-Allow-Origin': "'*'",
+      'Access-Control-Allow-Origin': `'${config.corsAllowedOrigins[0] || "*"}'`,
       'Access-Control-Allow-Headers':
-        "'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token,X-Trace-Id,X-Mock-User-Email,X-Mock-User-Role,X-Mock-User-Id,X-Mock-Company-Id'",
+        `'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token,X-Trace-Id${config.stage === 'prod' ? '' : ',X-Mock-User-Email,X-Mock-User-Role,X-Mock-User-Id,X-Mock-Company-Id'}'`,
       'Access-Control-Allow-Methods': "'OPTIONS,GET,PUT,POST,DELETE,PATCH,HEAD'"
     };
 
@@ -115,8 +125,10 @@ export class ComputeAndApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
-        PROJECT_NAME: config.projectName
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName
       }
     });
 
@@ -146,36 +158,6 @@ export class ComputeAndApiStack extends cdk.Stack {
       }
     );
 
-    // POST /api/v1/auth/send-otp (Send OTP verification email via AWS SES)
-    const sendOtpFunction = new lambda.Function(this, 'SendOtpFunction', {
-      functionName: `${config.projectName}-${config.stage}-send-otp`,
-      runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'index.handler',
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, '../../../backend/functions/api/auth/send-otp')
-      ),
-      timeout: cdk.Duration.seconds(15),
-      memorySize: 256,
-      environment: {
-        STAGE: config.stage,
-        PROJECT_NAME: config.projectName,
-        SES_SENDER_EMAIL: config.notificationSenderEmail || 'tinthanhn81@gmail.com'
-      }
-    });
-
-    sendOtpFunction.addToRolePolicy(
-      new cdk.aws_iam.PolicyStatement({
-        actions: ['ses:SendEmail', 'ses:SendRawEmail'],
-        resources: ['*']
-      })
-    );
-
-    const sendOtpResource = authResource.addResource('send-otp');
-    sendOtpResource.addMethod(
-      'POST',
-      new apigateway.LambdaIntegration(sendOtpFunction)
-    );
-
     const backendDistPath = path.join(__dirname, '../../../backend/dist');
 
     // 4.1 Jobs Lambda Function
@@ -187,6 +169,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(15),
       memorySize: 512,
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName
@@ -203,6 +186,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName
@@ -219,6 +203,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(15),
       memorySize: 512,
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
@@ -257,13 +242,20 @@ export class ComputeAndApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
-        QUARANTINE_BUCKET: quarantineBucket.bucketName
+        QUARANTINE_BUCKET: quarantineBucket.bucketName,
+        USER_POOL_ID: userPool.userPoolId
       }
     });
     mainTable.grantReadWriteData(this.usersFunction);
+    this.usersFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowUsersGlobalSignOut',
+      actions: ['cognito-idp:AdminUserGlobalSignOut'],
+      resources: [userPool.userPoolArn]
+    }));
     quarantineBucket.grantReadWrite(this.usersFunction, 'quarantine/vault/*');
     quarantineBucket.grantReadWrite(this.usersFunction, 'cv-vault/*');
     quarantineBucket.grantReadWrite(this.usersFunction, 'cv-artifacts/vault/*');
@@ -288,6 +280,7 @@ export class ComputeAndApiStack extends cdk.Stack {
         target: 'node20'
       },
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
@@ -347,6 +340,7 @@ export class ComputeAndApiStack extends cdk.Stack {
         target: 'node22'
       },
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
@@ -407,6 +401,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
@@ -441,12 +436,24 @@ export class ComputeAndApiStack extends cdk.Stack {
       logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName
       }
     });
     mainTable.grantReadWriteData(this.privacyFunction);
+
+    // Centralized notification queue is defined before Admin handlers so queue metadata can be injected safely.
+    this.notificationDlq = new sqs.Queue(this, 'NotificationDlq', {
+      queueName: `${config.projectName}-${config.stage}-notification-dlq`,
+      retentionPeriod: cdk.Duration.days(14)
+    });
+    this.notificationQueue = new sqs.Queue(this, 'NotificationQueue', {
+      queueName: `${config.projectName}-${config.stage}-notification-queue`,
+      visibilityTimeout: cdk.Duration.seconds(60),
+      deadLetterQueue: { queue: this.notificationDlq, maxReceiveCount: 3 }
+    });
 
     // 4.8 Admin Portal Lambda (Moderation, DLQ Redrive, DSR Approval, Overview)
     this.adminFunction = new nodejs.NodejsFunction(this, 'AdminFunction', {
@@ -461,6 +468,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
+        ...responseCorsEnvironment,
         STAGE: config.stage,
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
@@ -468,6 +476,12 @@ export class ComputeAndApiStack extends cdk.Stack {
         CV_QUEUE_ARN: props.cvQueue?.queueArn || '',
         CV_DLQ_URL: props.cvDlq?.queueUrl || '',
         CV_DLQ_ARN: props.cvDlq?.queueArn || '',
+        NOTIFICATION_QUEUE_URL: this.notificationQueue.queueUrl,
+        NOTIFICATION_QUEUE_ARN: this.notificationQueue.queueArn,
+        NOTIFICATION_DLQ_URL: this.notificationDlq.queueUrl,
+        NOTIFICATION_DLQ_ARN: this.notificationDlq.queueArn,
+        NOTIFICATION_QUEUE_NAME: this.notificationQueue.queueName,
+        NOTIFICATION_DLQ_NAME: this.notificationDlq.queueName,
         STATE_MACHINE_ARN: props.stateMachine?.stateMachineArn || '',
         DSR_ANONYMIZE_FUNCTION_NAME: this.dsrAnonymizeFunction.functionName
       }
@@ -477,18 +491,19 @@ export class ComputeAndApiStack extends cdk.Stack {
     if (props.cvDlq && props.cvQueue) {
       props.cvDlq.grantConsumeMessages(this.adminFunction);
       props.cvQueue.grantSendMessages(this.adminFunction);
-      this.adminFunction.addToRolePolicy(
-        new iam.PolicyStatement({
-          sid: 'AllowAdminSqsDlqRedrive',
-          actions: [
-            'sqs:GetQueueAttributes',
-            'sqs:StartMessageMoveTask',
-            'sqs:PurgeQueue'
-          ],
-          resources: [props.cvDlq.queueArn, props.cvQueue.queueArn]
-        })
-      );
+      this.adminFunction.addToRolePolicy(new iam.PolicyStatement({
+        sid: 'AllowAdminSqsDlqRedrive',
+        actions: ['sqs:GetQueueAttributes', 'sqs:StartMessageMoveTask', 'sqs:PurgeQueue'],
+        resources: [props.cvDlq.queueArn, props.cvQueue.queueArn]
+      }));
     }
+    this.notificationDlq.grantConsumeMessages(this.adminFunction);
+    this.notificationQueue.grantSendMessages(this.adminFunction);
+    this.adminFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowAdminNotificationDlqRedrive',
+      actions: ['sqs:GetQueueAttributes', 'sqs:StartMessageMoveTask', 'sqs:PurgeQueue'],
+      resources: [this.notificationDlq.queueArn, this.notificationQueue.queueArn]
+    }));
     if (props.encryptionKey) {
       props.encryptionKey.grantEncryptDecrypt(this.adminFunction);
     }
@@ -508,6 +523,95 @@ export class ComputeAndApiStack extends cdk.Stack {
         resources: [`arn:aws:cloudwatch:${this.region}:${this.account}:alarm:${config.projectName}-${config.stage}-*`]
       })
     );
+
+    this.accountsFunction = new nodejs.NodejsFunction(this, 'AccountsRbacFunction', {
+      functionName: `${config.projectName}-${config.stage}-accounts-rbac`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/accounts/index.ts'),
+      timeout: cdk.Duration.seconds(20),
+      memorySize: 512,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
+      bundling: { minify: true, sourceMap: false, target: 'node20' },
+      environment: {
+        ...responseCorsEnvironment,
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        USER_POOL_ID: userPool.userPoolId
+      }
+    });
+    mainTable.grantReadWriteData(this.accountsFunction);
+    if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(this.accountsFunction);
+    this.accountsFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowAccountAndRoleCognitoOperations',
+      actions: [
+        'cognito-idp:AdminCreateUser', 'cognito-idp:AdminAddUserToGroup', 'cognito-idp:AdminDisableUser',
+        'cognito-idp:AdminEnableUser', 'cognito-idp:AdminListGroupsForUser', 'cognito-idp:AdminRemoveUserFromGroup',
+        'cognito-idp:AdminResetUserPassword', 'cognito-idp:AdminUserGlobalSignOut'
+      ],
+      resources: [userPool.userPoolArn]
+    }));
+
+    const monitoredLambdaNames = [
+      this.healthFunction, this.jobsFunction, this.companiesFunction, this.applicationsFunction, this.usersFunction,
+      this.aiReviewFunction, this.cvAssistantFunction, this.privacyFunction, this.dsrAnonymizeFunction, this.adminFunction,
+      this.accountsFunction,
+      ...(props.monitoredPipelineFunctions || [])
+    ].map((fn) => fn.functionName).join(',');
+    this.monitoringFunction = new nodejs.NodejsFunction(this, 'MonitoringFunction', {
+      functionName: `${config.projectName}-${config.stage}-monitoring`,
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/monitoring/index.ts'),
+      timeout: cdk.Duration.seconds(25),
+      memorySize: 512,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
+      bundling: { minify: true, sourceMap: false, target: 'node20' },
+      environment: {
+        ...responseCorsEnvironment,
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        REST_API_NAME: this.restApi.restApiName,
+        CV_QUEUE_NAME: props.cvQueue?.queueName || '',
+        CV_DLQ_NAME: props.cvDlq?.queueName || '',
+        CV_DLQ_ARN: props.cvDlq?.queueArn || '',
+        NOTIFICATION_QUEUE_NAME: this.notificationQueue.queueName,
+        NOTIFICATION_DLQ_NAME: this.notificationDlq.queueName,
+        NOTIFICATION_DLQ_ARN: this.notificationDlq.queueArn,
+        STATE_MACHINE_ARN: props.stateMachine?.stateMachineArn || '',
+        AWS_ACCOUNT_ID: this.account,
+        MONITORED_LAMBDA_NAMES: monitoredLambdaNames
+      }
+    });
+    mainTable.grantReadWriteData(this.monitoringFunction);
+    if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(this.monitoringFunction);
+    const stateMachineArn = props.stateMachine?.stateMachineArn;
+    this.monitoringFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowMonitoringCloudWatchRead',
+      actions: ['cloudwatch:GetMetricData', 'cloudwatch:DescribeAlarms', 'cloudwatch:DescribeAlarmHistory'],
+      resources: ['*']
+    }));
+    if (stateMachineArn) this.monitoringFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowMonitoringStateMachineRead',
+      actions: ['states:ListExecutions', 'states:DescribeExecution', 'states:GetExecutionHistory'],
+      resources: [stateMachineArn, `${stateMachineArn}:execution:*`]
+    }));
+    this.monitoringFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowMonitoringQueueMoveTaskRead',
+      actions: ['sqs:ListMessageMoveTasks'],
+      resources: [this.notificationDlq.queueArn, ...(props.cvDlq ? [props.cvDlq.queueArn] : [])]
+    }));
+    this.monitoringFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowMonitoringCloudTrailAndFinopsRead',
+      actions: ['cloudtrail:LookupEvents', 'ce:GetCostAndUsage', 'ce:GetCostForecast', 'ce:GetAnomalies', 'budgets:ViewBudget'],
+      resources: ['*']
+    }));
 
     const cognitoAuthMethodOptions: apigateway.MethodOptions = {
       authorizer: this.authorizer,
@@ -567,6 +671,11 @@ export class ComputeAndApiStack extends cdk.Stack {
     const companyIdResource = companiesResource.addResource('{id}');
     // GET /api/v1/companies/{id} (Public: company profile)
     companyIdResource.addMethod('GET', new apigateway.LambdaIntegration(this.companiesFunction));
+    companyIdResource.addMethod('PUT', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
+
+    const companyInvitationsResource = companyIdResource.addResource('invitations');
+    companyInvitationsResource.addMethod('GET', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
+    companyInvitationsResource.addMethod('POST', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
 
     // GET /api/v1/companies/{id}/jobs (Public/Recruiter: list company jobs)
     const companyJobsResource = companyIdResource.addResource('jobs');
@@ -575,6 +684,13 @@ export class ComputeAndApiStack extends cdk.Stack {
     // GET /api/v1/companies/{id}/members (Recruiter: list HR team members)
     const companyMembersResource = companyIdResource.addResource('members');
     companyMembersResource.addMethod('GET', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
+    const companyMembersProxyResource = companyMembersResource.addResource('{proxy+}');
+    companyMembersProxyResource.addMethod('PATCH', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
+    companyMembersProxyResource.addMethod('DELETE', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
+
+    const companyInvitationsRootResource = companiesResource.addResource('invitations');
+    const companyInvitationAcceptResource = companyInvitationsRootResource.addResource('{proxy+}');
+    companyInvitationAcceptResource.addMethod('POST', new apigateway.LambdaIntegration(this.companiesFunction), cognitoAuthMethodOptions);
 
     // 4.6 Applications Resources & Endpoints
     const applicationsResource = v1Resource.addResource('applications');
@@ -633,6 +749,10 @@ export class ComputeAndApiStack extends cdk.Stack {
     // GET /api/v1/users/me & PUT /api/v1/users/me
     usersMeResource.addMethod('GET', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
     usersMeResource.addMethod('PUT', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
+    const usersMePermissionsResource = usersMeResource.addResource('permissions');
+    usersMePermissionsResource.addMethod('GET', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
+    const usersMeLogoutAllResource = usersMeResource.addResource('logout-all');
+    usersMeLogoutAllResource.addMethod('POST', new apigateway.LambdaIntegration(this.usersFunction), cognitoAuthMethodOptions);
 
     // Candidate CV Vault: /api/v1/users/me/cvs
     const usersMeCvsResource = usersMeResource.addResource('cvs');
@@ -677,6 +797,13 @@ export class ComputeAndApiStack extends cdk.Stack {
 
     // 4.9 Admin Portal Routes: /api/v1/admin/*
     const adminResource = v1Resource.addResource('admin');
+    // One authenticated greedy route keeps RBAC/account endpoints within CloudFormation's resource cap.
+    // The Lambda dispatches by the full request path and method; explicit admin endpoints below take precedence.
+    const adminProxyResource = adminResource.addResource('{proxy+}');
+    adminProxyResource.addMethod('ANY', new apigateway.LambdaIntegration(this.accountsFunction), cognitoAuthMethodOptions);
+    const adminMonitoringProxy = adminResource.addResource('monitoring').addResource('{proxy+}');
+    adminMonitoringProxy.addMethod('ANY', new apigateway.LambdaIntegration(this.monitoringFunction), cognitoAuthMethodOptions);
+
     const adminOverviewResource = adminResource.addResource('overview');
     adminOverviewResource.addMethod('GET', new apigateway.LambdaIntegration(this.adminFunction), cognitoAuthMethodOptions);
 
@@ -739,20 +866,8 @@ export class ComputeAndApiStack extends cdk.Stack {
     publicCmsArticleViewResource.addMethod('POST', new apigateway.LambdaIntegration(this.adminFunction));
 
     // 4.11 Centralized Notification Queue, Dispatcher Worker & REST API
-    const notificationDlq = new sqs.Queue(this, 'NotificationDlq', {
-      queueName: `${config.projectName}-${config.stage}-notification-dlq`,
-      retentionPeriod: cdk.Duration.days(14)
-    });
-
-    const notificationQueue = new sqs.Queue(this, 'NotificationQueue', {
-      queueName: `${config.projectName}-${config.stage}-notification-queue`,
-      visibilityTimeout: cdk.Duration.seconds(60),
-      deadLetterQueue: {
-        queue: notificationDlq,
-        maxReceiveCount: 3
-      }
-    });
-
+    const notificationQueue = this.notificationQueue;
+    const notificationDlq = this.notificationDlq;
     const notificationDispatcherFn = new nodejs.NodejsFunction(this, 'NotificationDispatcherFunction', {
       functionName: `${config.projectName}-${config.stage}-notification-dispatcher`,
       runtime: lambda.Runtime.NODEJS_20_X,
@@ -800,6 +915,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
       environment: {
+        ...responseCorsEnvironment,
         TABLE_NAME: mainTable.tableName,
         STAGE: config.stage
       },
@@ -831,6 +947,7 @@ export class ComputeAndApiStack extends cdk.Stack {
     // Grant SQS SendMessage & inject NOTIFICATION_QUEUE_URL into producer Lambdas
     const producerFns = [
       this.jobsFunction,
+      this.companiesFunction,
       this.applicationsFunction,
       this.aiReviewFunction,
       this.cvAssistantFunction,
@@ -861,7 +978,9 @@ export class ComputeAndApiStack extends cdk.Stack {
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
         originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        ...(config.stage === 'prod' ? {} : {
         responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.CORS_ALLOW_ALL_ORIGINS
+      })
       }
     });
 

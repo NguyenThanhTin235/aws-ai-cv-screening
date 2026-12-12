@@ -1,6 +1,7 @@
 import { GetCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { padScore, type AIEvaluationResult } from '../../../shared/ai/evaluation-schema.js';
+import { emitPipelineMetric } from '../../../shared/monitoring/emf.js';
 
 export interface PersistEvent {
   persistMode: 'COMPLETED' | 'MANUAL_REVIEW' | 'FAILED';
@@ -22,25 +23,7 @@ export interface PersistDeps {
 }
 
 function emitManualReviewEmfMetric(applicationId: string, reason: string) {
-  // CloudWatch Embedded Metric Format (EMF) — zero PutMetricData API cost
-  console.log(
-    JSON.stringify({
-      _aws: {
-        Timestamp: Date.now(),
-        CloudWatchMetrics: [
-          {
-            Namespace: 'CvPortal/AiPipeline',
-            Dimensions: [['Stage']],
-            Metrics: [{ Name: 'NeedsManualReviewCount', Unit: 'Count' }]
-          }
-        ]
-      },
-      Stage: process.env.STAGE || 'dev',
-      NeedsManualReviewCount: 1,
-      applicationId,
-      reason
-    })
-  );
+  emitPipelineMetric({ NeedsManualReviewCount: 1 }, { applicationId, reason });
 }
 
 export async function persistPipelineResult(event: PersistEvent, deps: PersistDeps = {}) {
@@ -96,6 +79,7 @@ export async function persistPipelineResult(event: PersistEvent, deps: PersistDe
         }
       })
     );
+    emitPipelineMetric({ TasksFailed: 1 }, { applicationId, failureReason: reason }, 'PersistResult');
     return {
       applicationId,
       jobId: event.jobId,
@@ -153,7 +137,7 @@ export async function persistPipelineResult(event: PersistEvent, deps: PersistDe
             TableName: tableName,
             Key: { PK: `APP#${applicationId}`, SK: 'METADATA' },
             UpdateExpression:
-              'SET aiStatus = :completed, aiScore = :score, matchLevel = :ml, aiEvaluation = :eval, GSI1SK = :gsi1sk, evalVersion = :ver, scoredBy = :ai, evaluatedAt = :now, updatedAt = :now',
+              'SET aiStatus = :completed, aiScore = :score, matchLevel = :ml, aiEvaluation = :eval, GSI1SK = :gsi1sk, evalVersion = :ver, scoredBy = :ai, evaluatedAt = :now, latencyMs = :latencyMs, updatedAt = :now',
             ExpressionAttributeValues: {
               ':completed': 'COMPLETED',
               ':score': event.evaluation.totalScore,
@@ -162,6 +146,7 @@ export async function persistPipelineResult(event: PersistEvent, deps: PersistDe
               ':gsi1sk': gsi1Sk,
               ':ver': nextVersion,
               ':ai': 'AI',
+              ':latencyMs': event.latencyMs ?? 0,
               ':now': now
             }
           }
@@ -193,6 +178,7 @@ export async function persistPipelineResult(event: PersistEvent, deps: PersistDe
     })
   );
 
+  emitPipelineMetric({ TasksCompleted: 1 }, { applicationId }, 'PersistResult');
   return {
     applicationId,
     jobId: event.jobId || String(app.jobId || ''),

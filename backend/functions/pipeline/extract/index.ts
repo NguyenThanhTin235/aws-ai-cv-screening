@@ -2,6 +2,7 @@ import { TextractClient, GetDocumentTextDetectionCommand } from '@aws-sdk/client
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
+import { emitPipelineMetric } from '../../../shared/monitoring/emf.js';
 import { aggregateLines, type TextractBlockLike } from '../../../shared/ai/textract-utils.js';
 import { redactPii } from '../../../shared/ai/pii-redactor.js';
 
@@ -123,5 +124,10 @@ export async function collectAndRedact(event: ExtractEvent, deps: ExtractDeps = 
 }
 
 export const handler = async (event: ExtractEvent) => {
-  return collectAndRedact(event);
+  try {
+    return await collectAndRedact(event);
+  } catch (error) {
+    emitPipelineMetric({ StageErrorCount: 1 }, { errorName: error instanceof Error ? error.name : 'UnknownError' }, 'CollectAndRedact');
+    throw error;
+  }
 };

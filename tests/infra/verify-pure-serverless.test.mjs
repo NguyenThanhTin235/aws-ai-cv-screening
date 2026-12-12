@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const cdkOutDir = path.resolve(currentDir, '../../infra/cdk.out');
+const templateFiles = fs.readdirSync(cdkOutDir).filter((file) => file.endsWith('.template.json'));
+const templates = templateFiles.map((file) => ({
+  file,
+  template: JSON.parse(fs.readFileSync(path.join(cdkOutDir, file), 'utf8'))
+}));
+const resources = templates.flatMap(({ file, template }) =>
+  Object.entries(template.Resources || {}).map(([logicalId, resource]) => ({ file, logicalId, ...resource }))
+);
+
+function flattenStrings(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(flattenStrings).join('');
+  if (value && typeof value === 'object') return Object.values(value).map(flattenStrings).join('');
+  return '';
+}
+
+function includesWildcard(value) {
+  return value === '*' || (Array.isArray(value) && value.includes('*'));
+}
+
+test('synthesized templates include all five stacks', () => {
+  assert.equal(templateFiles.length, 5, `Expected 5 templates, found: ${templateFiles.join(', ')}`);
+});
+
+test('Pure Serverless stacks contain no VPC or NAT Gateway resources', () => {
+  assert.equal(resources.filter((resource) => resource.Type === 'AWS::EC2::VPC').length, 0);
+  assert.equal(resources.filter((resource) => resource.Type === 'AWS::EC2::NatGateway').length, 0);
+});
+
+test('every synthesized S3 bucket blocks all public access', () => {
+  const buckets = resources.filter((resource) => resource.Type === 'AWS::S3::Bucket');
+  assert.ok(buckets.length > 0, 'Expected synthesized S3 buckets');
+  for (const bucket of buckets) {
+    assert.deepEqual(
+      bucket.Properties?.PublicAccessBlockConfiguration,
+      {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true
+      },
+      `${bucket.file}:${bucket.logicalId} must block public access`
+    );
+  }
+});
+
+test('CV quarantine storage bucket has 1-day and 90-day lifecycle expiration rules', () => {
+  const bucket = resources.find((resource) =>
+    resource.file.includes('storage-and-queue') &&
+    resource.Type === 'AWS::S3::Bucket' &&
+    resource.Properties?.BucketName?.['Fn::Join']?.[1]?.some?.((part) =>
+      typeof part === 'string' && part.includes('quarantine-')
+    )
+  );
+  assert.ok(bucket, 'Could not find the quarantine CV bucket in StorageAndQueueStack');
+  const rules = bucket.Properties?.LifecycleConfiguration?.Rules || [];
+  assert.ok(rules.some((rule) => rule.ExpirationInDays === 1), 'Expected a 1-day expiration rule');
+  assert.ok(rules.some((rule) => rule.ExpirationInDays === 90), 'Expected a 90-day expiration rule');
+});
+
+test('main DynamoDB table enables expire_at TTL', () => {
+  const table = resources.find((resource) =>
+    resource.file.includes('storage-and-queue') &&
+    resource.Type === 'AWS::DynamoDB::Table' &&
+    resource.Properties?.TableName === 'cv-portal-dev-main-table'
+  );
+  assert.ok(table, 'Could not find the main DynamoDB table');
+  assert.deepEqual(table.Properties.TimeToLiveSpecification, {
+    AttributeName: 'expire_at',
+    Enabled: true
+  });
+});
+
+test('no inline IAM policy grants wildcard action on wildcard resource', () => {
+  const statements = [];
+  for (const resource of resources) {
+    if (resource.Type === 'AWS::IAM::Policy') {
+      statements.push(...(resource.Properties?.PolicyDocument?.Statement || []));
+    }
+    if (resource.Type === 'AWS::IAM::Role') {
+      for (const policy of resource.Properties?.Policies || []) {
+        statements.push(...(policy.PolicyDocument?.Statement || []));
+      }
+    }
+  }
+  const violations = statements.filter((statement) =>
+    (!statement.Effect || statement.Effect === 'Allow') &&
+    includesWildcard(statement.Action) &&
+    includesWildcard(statement.Resource)
+  );
+  assert.deepEqual(violations, [], 'Found an Allow statement with Action * and Resource *');
+});
+
+test('AI pipeline state machine uses exponential backoff retry', () => {
+  const stateMachine = resources.find((resource) =>
+    resource.file.includes('ai-pipeline') && resource.Type === 'AWS::StepFunctions::StateMachine'
+  );
+  assert.ok(stateMachine, 'Could not find the AI pipeline state machine');
+  const definition = flattenStrings(stateMachine.Properties?.DefinitionString);
+  assert.match(
+    definition,
+    /"IntervalSeconds":2,"MaxAttempts":3,"BackoffRate":2/,
+    'Expected Retry with IntervalSeconds 2, MaxAttempts 3, and BackoffRate 2'
+  );
+});

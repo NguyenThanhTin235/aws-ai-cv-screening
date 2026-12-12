@@ -54,9 +54,9 @@ export function getEnvironmentConfig(): EnvironmentConfig {
     region: process.env.AWS_REGION || 'us-east-1',
     enableWaf: process.env.ENABLE_WAF === 'true' || isProd,
     removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
-    corsAllowedOrigins: [
-      '*'
-    ],
+    corsAllowedOrigins: isProd
+      ? ['https://cloudjob.site', 'https://main.d20bcjcz3jcxrj.amplifyapp.com']
+      : ['*'],
     maxUploadSizeBytes: 5 * 1024 * 1024, // 5MB
     presignedUrlTtlSeconds: 300, // 5 minutes
     notificationSenderEmail: process.env.SES_SENDER_EMAIL || 'tinthanhn81@gmail.com',

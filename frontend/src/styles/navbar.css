@@ -12,6 +12,8 @@
 }
 
 .site-navbar-container {
+  width: 100%;
+  min-width: 0;
   max-width: 1280px;
   margin: 0 auto;
   padding: 0 24px;
@@ -30,6 +32,14 @@
 }
 
 /* Brand Logo */
+.navbar-brand-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .navbar-brand-link {
   display: flex;
   align-items: center;
@@ -103,7 +113,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* Desktop-only Action Buttons */
@@ -146,21 +157,11 @@
 /* Mobile Dropdown Drawer */
 .navbar-mobile-drawer {
   display: none;
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
   background-color: #ffffff;
   border-bottom: 1px solid var(--border, #eaeaea);
   padding: 16px;
-  animation: navbarFadeIn 0.2s ease;
-}
-
-@keyframes navbarFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 @media (max-width: 880px) {
@@ -180,6 +181,7 @@
 .navbar-mobile-link {
   display: flex;
   align-items: center;
+  min-height: 44px;
   padding: 10px 12px;
   border-radius: 6px;
   font-size: 14.5px;
@@ -209,5 +211,65 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.navbar-mobile-actions a,
+.navbar-mobile-actions button {
+  min-height: 44px;
+  max-width: 100%;
+}
+
+@media (max-width: 1024px) {
+  .navbar-user-meta {
+    min-width: 0;
+    max-width: 132px;
+    overflow: hidden;
+  }
+
+  .navbar-user-meta > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .navbar-mobile-drawer {
+    color: #1f201d;
+  }
+
+  .navbar-mobile-link {
+    color: #1f201d;
+  }
+
+  .navbar-mobile-link.active,
+  .navbar-mobile-link:hover {
+    color: var(--color-primary-container, #1b6e66);
+  }
+}
+
+@media (max-width: 640px) {
+  .site-navbar-container {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .navbar-brand-group {
+    gap: 8px;
+  }
+
+  .navbar-actions-group {
+    gap: 6px;
+  }
+
+  .navbar-user-meta {
+    display: none;
+  }
+
+  .navbar-brand-link {
+    gap: 7px;
+  }
+
+  .navbar-brand-text {
+    font-size: 17px;
+  }
 }
 

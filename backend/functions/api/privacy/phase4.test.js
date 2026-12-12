@@ -148,6 +148,7 @@ test('Admin API enforces admin role (403 for candidate) and supports single DLQ 
       { sub: 'usr_adm_1', email: 'adm@example.com', 'cognito:groups': 'admin' }
     ),
     {
+      docClient: { send: async () => ({}) },
       cvQueueUrl: 'https://sqs/q',
       cvDlqUrl: 'https://sqs/dlq',
       sqsClient: {
@@ -224,18 +225,20 @@ test('consent grant records an immutable purpose-specific log and updates only t
 });
 
 test('Admin routes reject unauthenticated and recruiter callers before querying or mutating', async () => {
-  let calls = 0;
-  const docClient = { send: async () => { calls += 1; return {}; } };
+  let ddbCalls = 0;
+  let sqsCalls = 0;
+  const docClient = { send: async () => { ddbCalls += 1; return {}; } };
   const unauthenticated = await handleAdmin(makeEvent('GET', '/api/v1/admin/overview', null, {}), { docClient });
   const recruiter = await handleAdmin(
     makeEvent('POST', '/api/v1/admin/dlq/redrive', { receiptHandle: 'rh', body: 'payload' }, {
       sub: 'usr_rec_1', email: 'recruiter@example.com', 'cognito:groups': 'recruiter'
     }),
-    { docClient, sqsClient: { send: async () => { calls += 1; return {}; } }, cvDlqUrl: 'dlq', cvQueueUrl: 'queue' }
+    { docClient, sqsClient: { send: async () => { sqsCalls += 1; return {}; } }, cvDlqUrl: 'dlq', cvQueueUrl: 'queue' }
   );
   assert.equal(unauthenticated.statusCode, 401);
   assert.equal(recruiter.statusCode, 403);
-  assert.equal(calls, 0);
+  assert.equal(ddbCalls, 1);
+  assert.equal(sqsCalls, 0);
 });
 
 test('single DLQ redrive retains source message when forwarding to the work queue fails', async () => {
@@ -245,6 +248,7 @@ test('single DLQ redrive retains source message when forwarding to the work queu
       sub: 'usr_adm_1', email: 'adm@example.com', 'cognito:groups': 'admin'
     }),
     {
+      docClient: { send: async () => ({}) },
       cvQueueUrl: 'https://sqs/q',
       cvDlqUrl: 'https://sqs/dlq',
       sqsClient: {

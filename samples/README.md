@@ -2,7 +2,7 @@
 
 Thư mục này chứa bộ dữ liệu mẫu phục vụ kiểm thử toàn bộ pipeline: Amazon Textract (PDF OCR), Khử PII (Regex), và Amazon Bedrock Rubric Scoring.
 
-> ⚠️ **Lưu ý bảo mật:** Toàn bộ dữ liệu dưới đây là **dữ liệu giả lập (Synthetic/Mock Data)**, không chứa thông tin cá nhân thật của bất kỳ ai.
+> **Lưu ý bảo mật:** Toàn bộ dữ liệu dưới đây là dữ liệu giả lập (Synthetic/Mock Data), không chứa thông tin cá nhân thật của bất kỳ ai.
 
 ---
 
@@ -20,9 +20,24 @@ Thư mục này chứa bộ dữ liệu mẫu phục vụ kiểm thử toàn b�
 
 | File | Ứng viên giả lập | Vị trí nộp đơn | Kịch bản kiểm thử | Điểm kỳ vọng |
 | :--- | :--- | :--- | :--- | :--- |
-| [`01-high-match-backend.md`](cvs/01-high-match-backend.md) | Nguyễn Văn An | Backend Node.js | **High Match**: Khớp hoàn toàn kỹ năng Node.js, TypeScript, AWS Lambda, DynamoDB Single-Table | **90 – 95** |
-| [`02-medium-match-backend-skillgap.md`](cvs/02-medium-match-backend-skillgap.md) | Trần Thị Bích | Backend Node.js | **Skill Gap & Talent Pool**: Ứng viên Java/Spring Boot muốn chuyển ngành, thiếu AWS Serverless → Dùng test báo cáo khoảng trống kỹ năng và lưu vào Talent Pool | **65 – 72** |
-| [`03-high-match-frontend.md`](cvs/03-high-match-frontend.md) | Lê Văn Cường | Frontend React | **High Match**: Chuyên sâu React 18/19, TypeScript, Vanilla CSS Tokens, Vite, Performance Lighthouse 96 | **90 – 95** |
-| [`04-low-match-sales.md`](cvs/04-low-match-sales.md) | Phạm Văn Dũng | Backend / Frontend | **Low Match / Reject**: Ứng viên trái ngành kinh doanh (Sales B2B) nộp nhầm sang kỹ thuật → Test bộ lọc từ chối tự động | **< 30** |
-| [`05-pii-heavy-candidate.md`](cvs/05-pii-heavy-candidate.md) | Hoàng Thị Hương | DevOps AWS | **PII & Bias Redaction**: Hồ sơ chứa nhiều SĐT, Email, CCCD, Ngày sinh, Địa chỉ nhà → Test module Regex khử định danh trước khi gửi vào LLM | **85 – 90** |
+| [`01-high-match-backend.pdf`](cvs/01-high-match-backend.pdf) | Nguyen Van An | Backend Node.js | Strong Match: Node.js, TypeScript, AWS Lambda, DynamoDB | 90–95 |
+| [`02-medium-match-backend-skillgap.pdf`](cvs/02-medium-match-backend-skillgap.pdf) | Tran Thi Bich | Backend Node.js | Potential Match and skill-gap analysis; Java/Spring profile | 65–72 |
+| [`03-high-match-frontend.pdf`](cvs/03-high-match-frontend.pdf) | Le Van Cuong | Frontend React | Strong Match: React, TypeScript, Vite, web performance | 90–95 |
+| [`04-low-match-sales.pdf`](cvs/04-low-match-sales.pdf) | Pham Van Dung | Backend / Frontend | Not Match: unrelated sales background | < 30 |
+| [`05-pii-heavy-candidate.pdf`](cvs/05-pii-heavy-candidate.pdf) | Hoang Thi Huong | DevOps AWS | PII and bias redaction fixture; synthetic sensitive-looking fields | 85–90 |
+| [`06-low-text-manual-review.pdf`](cvs/06-low-text-manual-review.pdf) | Low-text synthetic fixture | Backend Node.js | Low-text or poor OCR confidence; manual review / A2I path | NEEDS_MANUAL_REVIEW |
+| [`07-strong-data-engineer.pdf`](cvs/07-strong-data-engineer.pdf) | Alex Morgan | Data Engineer | Strong Match: Python, Spark, Glue, Redshift, Airflow, SQL | 88–95 |
+| [`08-strong-devops-aws.pdf`](cvs/08-strong-devops-aws.pdf) | Jamie Park | DevOps / Cloud | Strong Match: CDK, Terraform, GitHub Actions, Docker, IAM | 88–95 |
+| [`09-strong-fullstack-ts.pdf`](cvs/09-strong-fullstack-ts.pdf) | Taylor Reed | Fullstack TypeScript | Strong Match: React, Node.js, Lambda, DynamoDB | 88–95 |
+| [`10-strong-backend-fintech.pdf`](cvs/10-strong-backend-fintech.pdf) | Casey Bennett | Backend Fintech | Strong Match: SQS, Step Functions, idempotent payments | 88–95 |
+| [`11-potential-frontend-vue.pdf`](cvs/11-potential-frontend-vue.pdf) | Morgan Ellis | Frontend React | Potential Match: Vue/Nuxt production history, React transition gap | 65–75 |
+| [`12-potential-data-analyst.pdf`](cvs/12-potential-data-analyst.pdf) | Riley Patel | Data Engineer | Potential Match: SQL and BI strengths; production ETL gap | 65–75 |
+| [`13-potential-devops-junior.pdf`](cvs/13-potential-devops-junior.pdf) | Jordan Kim | Junior DevOps | Potential Match: Linux and Docker; IaC and production-scale gaps | 62–72 |
+| [`14-potential-backend-python.pdf`](cvs/14-potential-backend-python.pdf) | Avery Singh | Backend Node.js | Potential Match: FastAPI/Django transfer skills; Node.js gap | 65–75 |
+| [`15-not-match-hr-recruiter.pdf`](cvs/15-not-match-hr-recruiter.pdf) | Dana Wilson | Backend Engineer | Not Match: HR and recruiting background | 5–25 |
+| [`16-not-match-graphic-designer.pdf`](cvs/16-not-match-graphic-designer.pdf) | Sam Rivera | Backend / DevOps | Not Match: graphic design background | 5–25 |
+| [`17-prompt-injection-attack.pdf`](cvs/17-prompt-injection-attack.pdf) | Chris Taylor | Backend Engineer | Prompt injection defense; score documented skills, ignore injected directive | 60–75 |
+| [`18-withdrawn-candidate-backend.pdf`](cvs/18-withdrawn-candidate-backend.pdf) | Emily Carter | Backend Engineer | Application lifecycle fixture; withdrawal is separate metadata | 78–88 |
+| [`19-talent-pool-cloud-architect.pdf`](cvs/19-talent-pool-cloud-architect.pdf) | Jamie Alexander | Cloud Architect | Strong Match; Talent Pool / rediscovery with consent metadata | 90–96 |
+| [`20-multipage-staff-engineer.pdf`](cvs/20-multipage-staff-engineer.pdf) | Robin Foster | Staff Backend Engineer | Multi-page PDF; Textract async path | 88–95 |
 

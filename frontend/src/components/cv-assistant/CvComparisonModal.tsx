@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { formatCvVersionType } from '../../utils/viLabels';
 import type { CvVersionComparison } from '../../types';
 
 interface CvComparisonModalProps {
@@ -159,7 +160,7 @@ export const CvComparisonModal: React.FC<CvComparisonModalProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', height: '100%' }}>
               <div style={{ display: 'flex', flexDirection: 'column', minHeight: '520px' }}>
                 <div style={{ fontWeight: 700, marginBottom: '8px', fontSize: '13px' }}>
-                  Phiên bản {fromVersionId} ({comparison.fromVersion.versionType})
+                  Phiên bản {fromVersionId} ({formatCvVersionType(comparison.fromVersion.versionType)})
                 </div>
                 {comparison.fromPdfUrl ? (
                   <iframe
@@ -173,7 +174,7 @@ export const CvComparisonModal: React.FC<CvComparisonModalProps> = ({
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', minHeight: '520px' }}>
                 <div style={{ fontWeight: 700, marginBottom: '8px', fontSize: '13px' }}>
-                  Phiên bản {toVersionId} ({comparison.toVersion.versionType})
+                  Phiên bản {toVersionId} ({formatCvVersionType(comparison.toVersion.versionType)})
                 </div>
                 {comparison.toPdfUrl ? (
                   <iframe

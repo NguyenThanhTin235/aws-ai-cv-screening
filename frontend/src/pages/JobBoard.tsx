@@ -570,9 +570,9 @@ export const JobBoard: React.FC = () => {
 
   // Work Mode filter states
   const [workModes, setWorkModes] = useState<Record<string, boolean>>({
-    'Toàn thời gian': true,
+    'Toàn thời gian': false,
     'Bán thời gian': false,
-    'Làm từ xa / Remote': true,
+    'Làm từ xa / Remote': false,
     'Hybrid linh hoạt': false
   });
 
@@ -580,13 +580,13 @@ export const JobBoard: React.FC = () => {
   const [levels, setLevels] = useState<Record<string, boolean>>({
     Intern: false,
     'Fresher / Junior': false,
-    Middle: true,
-    'Senior Specialist': true,
+    Middle: false,
+    'Senior Specialist': false,
     'Lead / Principal Architect': false
   });
 
   // Skill Pills
-  const [selectedSkills, setSelectedSkills] = useState<string[]>(['AWS', 'Docker']);
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const availableSkills = [
     'AWS',
     'Docker',
@@ -632,6 +632,31 @@ export const JobBoard: React.FC = () => {
     }
   }, [isAuthenticated, role]);
 
+  const [bookmarkToast, setBookmarkToast] = useState<{
+    message: string;
+    tone: 'saved' | 'removed' | 'warning';
+  } | null>(null);
+  const bookmarkToastTimerRef = useRef<number | null>(null);
+
+  const showBookmarkToast = (message: string, tone: 'saved' | 'removed' | 'warning') => {
+    if (bookmarkToastTimerRef.current !== null) {
+      window.clearTimeout(bookmarkToastTimerRef.current);
+    }
+    setBookmarkToast({ message, tone });
+    bookmarkToastTimerRef.current = window.setTimeout(() => {
+      setBookmarkToast(null);
+      bookmarkToastTimerRef.current = null;
+    }, 3200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (bookmarkToastTimerRef.current !== null) {
+        window.clearTimeout(bookmarkToastTimerRef.current);
+      }
+    };
+  }, []);
+
   // Rubric Modal State (for viewing AI score details on job cards)
   const [activeRubricJob, setActiveRubricJob] = useState<DetailedJob | null>(null);
 
@@ -650,16 +675,34 @@ export const JobBoard: React.FC = () => {
   };
 
   // Toggle bookmark (persisted to localStorage)
-  const handleToggleBookmark = (id: string) => {
+  const handleToggleBookmark = (id: string, title?: string) => {
     if (!isAuthenticated) {
       navigate('/login');
       return;
     }
-    setBookmarkedIds((prev) => {
-      const updated = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
-      localStorage.setItem('saved_job_ids', JSON.stringify(updated));
-      return updated;
-    });
+    if (role !== 'candidate') {
+      showBookmarkToast('Chỉ tài khoản Ứng viên mới có thể lưu tin tuyển dụng.', 'warning');
+      return;
+    }
+
+    const isAlreadySaved = bookmarkedIds.includes(id);
+    const updated = isAlreadySaved
+      ? bookmarkedIds.filter((item) => item !== id)
+      : [...bookmarkedIds, id];
+    setBookmarkedIds(updated);
+    localStorage.setItem('saved_job_ids', JSON.stringify(updated));
+
+    if (isAlreadySaved) {
+      showBookmarkToast(
+        title ? `Đã bỏ lưu việc làm "${title}".` : 'Đã bỏ lưu việc làm khỏi danh sách của bạn.',
+        'removed'
+      );
+    } else {
+      showBookmarkToast(
+        title ? `Đã lưu việc làm "${title}".` : 'Đã lưu việc làm vào danh sách của bạn.',
+        'saved'
+      );
+    }
   };
 
   // Reset filters
@@ -770,8 +813,9 @@ export const JobBoard: React.FC = () => {
       if (!hasAllSkills) return false;
     }
 
-    // Salary range match (in Triệu VND)
-    if (job.salaryMin !== undefined && job.salaryMax !== undefined) {
+    // Apply salary filtering only after the user moves away from the default full range.
+    const isSalaryFilterActive = salaryRange[0] > 1 || salaryRange[1] < 100;
+    if (isSalaryFilterActive && job.salaryMin !== undefined && job.salaryMax !== undefined) {
       const inSalaryRange = job.salaryMax >= salaryRange[0] && job.salaryMin <= salaryRange[1];
       if (!inSalaryRange) return false;
     }
@@ -812,7 +856,7 @@ export const JobBoard: React.FC = () => {
   };
 
   return (
-    <div style={{ backgroundColor: 'var(--color-surface)', minHeight: '100vh' }}>
+    <div className="jb-page-shell" style={{ backgroundColor: 'var(--color-surface)', minHeight: '100vh' }}>
       {/* HERO SECTION */}
       <section className="jb-hero">
         <div className="jb-container">
@@ -1337,7 +1381,7 @@ export const JobBoard: React.FC = () => {
             </aside>
 
             {/* MAIN JOBS FEED (Right Column) */}
-            <main>
+            <main className="jb-feed">
               {/* Results Status Bar */}
               <div className="jb-feed-status-bar">
                 <div className="jb-status-title-group">
@@ -1474,9 +1518,11 @@ export const JobBoard: React.FC = () => {
                                 type="button"
                                 className={`jb-compact-heart-btn ${isBookmarked ? 'active' : ''}`}
                                 title={isBookmarked ? 'Bỏ lưu tin' : 'Lưu tin'}
+                                aria-label={isBookmarked ? 'Bỏ lưu tin' : 'Lưu tin'}
+                                aria-pressed={isBookmarked}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleToggleBookmark(job.id);
+                                  handleToggleBookmark(job.id, job.title);
                                 }}
                               >
                                 <HeartIcon
@@ -1776,6 +1822,29 @@ export const JobBoard: React.FC = () => {
         onConfirm={() => setRoleAlertMessage(null)}
         onCancel={() => setRoleAlertMessage(null)}
       />
+
+      {bookmarkToast && (
+        <div
+          className={`jb-toast jb-toast-${bookmarkToast.tone}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="jb-toast-message">{bookmarkToast.message}</span>
+          <button
+            type="button"
+            className="jb-toast-close"
+            onClick={() => {
+              if (bookmarkToastTimerRef.current !== null) {
+                window.clearTimeout(bookmarkToastTimerRef.current);
+                bookmarkToastTimerRef.current = null;
+              }
+              setBookmarkToast(null);
+            }}
+          >
+            Đóng
+          </button>
+        </div>
+      )}
     </div>
   );
 };

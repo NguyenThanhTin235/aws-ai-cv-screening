@@ -28,8 +28,10 @@ import {
 import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 import {
   requireAuth,
-  assertRole,
+  assertPermission,
   assertCompanyAccess,
+  assertJobReadAccess,
+  assertJobOwnership,
   AuthError
 } from '../../../shared/tenant-guard.js';
 
@@ -43,26 +45,28 @@ const defaultSqsClient = new SQSClient({ region });
 const defaultSfnClient = new SFNClient({ region });
 
 export interface ApplicationsDeps {
-  docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  docClient?: { send: (cmd: unknown) => Promise<any> };
   s3Client?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
   sqsClient?: { send: (cmd: unknown) => Promise<unknown> };
   sfnClient?: { send: (cmd: unknown) => Promise<unknown> };
   tableName?: string;
   bucketName?: string;
   stateMachineArn?: string;
+  getSignedUrl?: typeof getSignedUrl;
 }
 
 export async function handleApplications(
   event: APIGatewayProxyEvent,
   deps: ApplicationsDeps = {}
 ): Promise<APIGatewayProxyResult> {
-  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<any> });
   const s3Client = deps.s3Client || (defaultS3Client as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
   const sqsClient = deps.sqsClient || (defaultSqsClient as unknown as { send: (cmd: unknown) => Promise<unknown> });
   const sfnClient = deps.sfnClient || (defaultSfnClient as unknown as { send: (cmd: unknown) => Promise<unknown> });
   const tableName = deps.tableName || TABLE_NAME;
   const bucketName = deps.bucketName || QUARANTINE_BUCKET;
   const stateMachineArn = deps.stateMachineArn || STATE_MACHINE_ARN;
+  const signUrl = deps.getSignedUrl || getSignedUrl;
 
   const method = event.httpMethod || 'GET';
   const path = event.path || '';
@@ -72,7 +76,7 @@ export async function handleApplications(
     // 1. POST /api/v1/applications/upload-url (Step 2 - Request Presigned PUT URL)
     if (method === 'POST' && path.endsWith('/upload-url')) {
       const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      assertPermission(user, 'candidate:apply');
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu upload (Request body empty)', 400);
@@ -106,9 +110,9 @@ export async function handleApplications(
       }
 
       // Fetch job to determine companyId for tenant isolation in S3 prefix
-      const jobRes = await docClient.send(
+      const jobRes = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -123,7 +127,7 @@ export async function handleApplications(
 
       // Generate Presigned PUT URL with 5-minute (300s) expiration (BR-DOC-03)
       const putCommand = new PutObjectCommand({
-        Bucket: QUARANTINE_BUCKET,
+        Bucket: bucketName,
         Key: s3Key,
         ContentType: 'application/pdf',
         Metadata: {
@@ -135,7 +139,7 @@ export async function handleApplications(
         }
       });
 
-      const uploadUrl = await getSignedUrl(s3Client as unknown as S3Client, putCommand, { expiresIn: 300 });
+      const uploadUrl = await signUrl(s3Client as unknown as S3Client, putCommand, { expiresIn: 300 });
 
       return successResponse({
         uploadUrl,
@@ -148,7 +152,7 @@ export async function handleApplications(
     // 2. POST /api/v1/applications (Step 3 - Submit Application with TransactWriteItems)
     if (method === 'POST' && path.endsWith('/applications')) {
       const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      assertPermission(user, 'candidate:apply');
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu nội dung nộp đơn (Request body empty)', 400);
@@ -433,7 +437,7 @@ export async function handleApplications(
         try {
           const tagRes = await s3Client.send(
             new GetObjectTaggingCommand({
-              Bucket: QUARANTINE_BUCKET,
+              Bucket: bucketName,
               Key: s3Key
             })
           );
@@ -449,7 +453,7 @@ export async function handleApplications(
                   detail: {
                     scanStatus: 'COMPLETED',
                     s3ObjectDetails: {
-                      bucketName: QUARANTINE_BUCKET,
+                      bucketName,
                       objectKey: s3Key,
                       versionId: headVersionId || 'v1'
                     },
@@ -521,12 +525,17 @@ export async function handleApplications(
     // 3. POST /api/v1/applications/{id}/withdraw (Candidate withdraws application)
     if (method === 'POST' && path.includes('/applications/') && path.endsWith('/withdraw')) {
       const user = requireAuth(event);
-      const rawAppId = pathParams.id || path.split('/applications/')[1]?.split('/')[0];
+      if (user.platformRole === 'candidate') {
+        assertPermission(user, 'candidate:apply');
+      } else if (user.platformRole !== 'super_admin') {
+        throw new AuthError('Chỉ ứng viên hoặc quản trị viên cấp cao mới có thể rút đơn.', 403, 'FORBIDDEN');
+      }
+      const rawAppId = String(pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '');
       const applicationId = rawAppId.startsWith('app_') ? rawAppId : `app_${rawAppId}`;
 
-      const appRes = await docClient.send(
+      const appRes = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `APP#${applicationId}`, SK: 'METADATA' }
         })
       );
@@ -536,16 +545,36 @@ export async function handleApplications(
       }
 
       const app = appRes.Item;
-      if (app.candidateId !== user.userId && user.role !== 'admin') {
+      if (user.platformRole !== 'super_admin' && app.candidateId !== user.userId) {
         return errorResponse('FORBIDDEN', 'Bạn không có quyền rút đơn ứng tuyển này.', 403);
+      }
+
+      const currentStatus = String(app.status || '').toUpperCase();
+      const nonWithdrawableStatuses = new Set([
+        'INVITED',
+        'ACCEPTED',
+        'HIRED',
+        'OFFERED',
+        'REJECTED',
+        'WITHDRAWN',
+        'SHORTLISTED',
+        'APPROVED',
+        'DUYỆT HỒ SƠ'
+      ]);
+      if (nonWithdrawableStatuses.has(currentStatus)) {
+        return errorResponse(
+          'CONFLICT',
+          `Không thể rút đơn khi hồ sơ đã ở trạng thái ${String(app.status)} (BR-STATE-02).`,
+          409
+        );
       }
 
       const now = new Date().toISOString();
 
       // Update status to WITHDRAWN and release active lock
-      await docClient.send(
+      await ddb.send(
         new UpdateCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `APP#${applicationId}`, SK: 'METADATA' },
           UpdateExpression: 'SET #st = :withdrawn, statusMessage = :msg, statusDate = :sdate, updatedAt = :now',
           ExpressionAttributeNames: { '#st': 'status' },
@@ -559,9 +588,9 @@ export async function handleApplications(
       );
 
       // Release active app lock so candidate can reapply if desired
-      await docClient.send(
+      await ddb.send(
         new DeleteCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: {
             PK: `USER#${user.userId}`,
             SK: `ACTIVE_APP#${app.jobId}`
@@ -594,11 +623,11 @@ export async function handleApplications(
     // 4. GET /api/v1/applications/my (Candidate's applications history)
     if (method === 'GET' && path.endsWith('/applications/my')) {
       const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      assertPermission(user, 'candidate:apply');
 
-      const res = await docClient.send(
+      const res = await ddb.send(
         new QueryCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           IndexName: 'GSI2',
           KeyConditionExpression: 'GSI2PK = :upk AND begins_with(GSI2SK, :appPrefix)',
           ExpressionAttributeValues: {
@@ -615,15 +644,15 @@ export async function handleApplications(
     // 5. GET /api/v1/jobs/{id}/applications (Recruiter views job applications sorted by score)
     if (method === 'GET' && path.includes('/jobs/') && path.endsWith('/applications')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'applications:read');
 
       const rawJobId = pathParams.id || path.split('/jobs/')[1]?.split('/')[0];
       const jobId = rawJobId.startsWith('job_') ? rawJobId : `job_${rawJobId}`;
 
       // Check job ownership
-      const jobRes = await docClient.send(
+      const jobRes = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -632,11 +661,11 @@ export async function handleApplications(
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
 
-      assertCompanyAccess(user, jobRes.Item.companyId);
+      assertJobReadAccess(user, jobRes.Item as Record<string, unknown>);
 
-      const res = await docClient.send(
+      const res = await ddb.send(
         new QueryCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           IndexName: 'GSI1',
           KeyConditionExpression: 'GSI1PK = :jpk AND begins_with(GSI1SK, :scorePrefix)',
           ExpressionAttributeValues: {
@@ -657,7 +686,11 @@ export async function handleApplications(
     ) {
       const user = requireAuth(event);
       const isCandidateGet = method === 'GET' && path.endsWith('/cv-url');
-      assertRole(user, isCandidateGet ? ['candidate', 'recruiter', 'admin'] : ['recruiter', 'admin']);
+      if (user.platformRole === 'candidate' && isCandidateGet) {
+        assertPermission(user, 'candidate:apply');
+      } else {
+        assertPermission(user, 'applications:read');
+      }
 
       const rawAppId = pathParams.id || path.split('/applications/')[1]?.split('/')[0];
       const applicationId = rawAppId.startsWith('app_') ? rawAppId : `app_${rawAppId}`;
@@ -674,16 +707,29 @@ export async function handleApplications(
       }
 
       const app = appRes.Item as Record<string, unknown>;
-      if (user.role === 'candidate') {
-        if (app.candidateId !== user.userId) {
+      if (user.platformRole === 'candidate') {
+        if (!isCandidateGet || app.candidateId !== user.userId) {
           return errorResponse('FORBIDDEN', 'Bạn không có quyền tải CV của đơn ứng tuyển này.', 403);
         }
       } else {
         assertCompanyAccess(user, String(app.companyId || ''));
+        if (app.jobId) {
+          const jobRes = await ddb.send(new GetCommand({
+            TableName: tableName,
+            Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+          }));
+          if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+          assertJobReadAccess(user, jobRes.Item as Record<string, unknown>);
+        }
       }
 
       const grantId = `grant_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const now = new Date().toISOString();
+      const sourceIp =
+        event.requestContext?.identity?.sourceIp ||
+        event.headers?.['x-forwarded-for']?.split(',')[0]?.trim() ||
+        event.headers?.['X-Forwarded-For']?.split(',')[0]?.trim() ||
+        'unknown';
 
       const getCommand = new GetObjectCommand({
         Bucket: bucketName,
@@ -691,12 +737,12 @@ export async function handleApplications(
         ResponseContentDisposition: `inline; filename="${encodeURIComponent(String(app.candidateName || 'resume'))}.pdf"`
       });
 
-      const downloadUrl = await getSignedUrl(s3Client as unknown as S3Client, getCommand, { expiresIn: 300 });
+      const downloadUrl = await signUrl(s3Client as unknown as S3Client, getCommand, { expiresIn: 300 });
 
       // Write immutable audit log record to DynamoDB (NFR-SEC-05)
-      await docClient.send(
+      await ddb.send(
         new PutCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Item: {
             PK: `APP#${applicationId}`,
             SK: `ACCESS_LOG#${now}#${user.userId}`,
@@ -704,6 +750,7 @@ export async function handleApplications(
             applicationId,
             recruiterId: user.userId,
             recruiterEmail: user.email,
+            sourceIp,
             companyId: app.companyId,
             action: 'PRESIGNED_GET_ISSUED',
             grantId,
@@ -716,9 +763,9 @@ export async function handleApplications(
       // Auto-transition status in DynamoDB to VIEWED if currently SUBMITTED
       if (app.status === 'SUBMITTED' || app.status === 'Tiếp nhận') {
         try {
-          await docClient.send(
+          await ddb.send(
             new UpdateCommand({
-              TableName: TABLE_NAME,
+              TableName: tableName,
               Key: { PK: `APP#${applicationId}`, SK: 'METADATA' },
               UpdateExpression: 'SET #st = :viewed, statusMessage = :msg, statusDate = :sdate, updatedAt = :now',
               ExpressionAttributeNames: { '#st': 'status' },
@@ -746,7 +793,7 @@ export async function handleApplications(
     // 7. PATCH /api/v1/applications/{id}/status (Update Application Status in DynamoDB)
     if (method === 'PATCH' && path.includes('/applications/') && path.endsWith('/status')) {
       const user = requireAuth(event);
-      const rawAppId = pathParams.id || path.split('/applications/')[1]?.split('/')[0];
+      const rawAppId = String(pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '');
       const applicationId = rawAppId.startsWith('app_') ? rawAppId : `app_${rawAppId}`;
 
       if (!event.body) {
@@ -760,9 +807,9 @@ export async function handleApplications(
         return errorResponse('BAD_REQUEST', 'Trường status là bắt buộc', 400);
       }
 
-      const appRes = await docClient.send(
+      const appRes = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `APP#${applicationId}`, SK: 'METADATA' }
         })
       );
@@ -772,19 +819,32 @@ export async function handleApplications(
       }
 
       const app = appRes.Item;
-      if (user.role === 'candidate' && targetStatus !== 'WITHDRAWN' && targetStatus !== 'Đã rút đơn') {
-        return errorResponse('FORBIDDEN', 'Ứng viên chỉ có quyền thực hiện thao tác rút đơn ứng tuyển.', 403);
-      }
-      if (user.role === 'recruiter') {
-        assertCompanyAccess(user, app.companyId);
+      if (user.platformRole === 'candidate') {
+        assertPermission(user, 'candidate:apply');
+        if (app.candidateId !== user.userId || (targetStatus !== 'WITHDRAWN' && targetStatus !== 'Đã rút đơn')) {
+          return errorResponse('FORBIDDEN', 'Ứng viên chỉ có thể rút đơn ứng tuyển của chính mình.', 403);
+        }
+      } else if (user.platformRole === 'recruiter') {
+        assertPermission(user, 'applications:decide');
+        assertCompanyAccess(user, String(app.companyId || ''));
+        if (app.jobId) {
+          const jobRes = await ddb.send(new GetCommand({
+            TableName: tableName,
+            Key: { PK: `JOB#${String(app.jobId)}`, SK: 'METADATA' }
+          }));
+          if (!jobRes.Item) return errorResponse('NOT_FOUND', 'Không tìm thấy tin tuyển dụng liên quan.', 404);
+          assertJobOwnership(user, jobRes.Item as Record<string, unknown>);
+        }
+      } else if (user.platformRole !== 'super_admin') {
+        throw new AuthError('Không có quyền cập nhật trạng thái hồ sơ ứng tuyển.', 403, 'FORBIDDEN');
       }
 
       const now = new Date().toISOString();
       const sdate = statusDate || now.split('T')[0];
 
-      await docClient.send(
+      await ddb.send(
         new UpdateCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `APP#${applicationId}`, SK: 'METADATA' },
           UpdateExpression: 'SET #st = :status, statusMessage = :msg, statusDate = :sdate, updatedAt = :now',
           ExpressionAttributeNames: { '#st': 'status' },
@@ -799,9 +859,9 @@ export async function handleApplications(
 
       // Release active app lock if withdrawing
       if (targetStatus === 'WITHDRAWN' || targetStatus === 'Đã rút đơn') {
-        await docClient.send(
+        await ddb.send(
           new DeleteCommand({
-            TableName: TABLE_NAME,
+            TableName: tableName,
             Key: {
               PK: `USER#${app.candidateId}`,
               SK: `ACTIVE_APP#${app.jobId}`

@@ -2,18 +2,25 @@ import type { APIGatewayProxyWebsocketEventV2, APIGatewayProxyResultV2 } from 'a
 import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 
-export const handler = async (
-  event: APIGatewayProxyWebsocketEventV2
-): Promise<APIGatewayProxyResultV2> => {
+interface DisconnectDeps {
+  docClient?: { send: (command: unknown) => Promise<unknown> };
+  tableName?: string;
+}
+
+export async function handleDisconnect(
+  event: APIGatewayProxyWebsocketEventV2,
+  deps: DisconnectDeps = {}
+): Promise<APIGatewayProxyResultV2> {
   const connectionId = event.requestContext?.connectionId;
   if (!connectionId) {
     return { statusCode: 400, body: 'Missing connectionId' };
   }
 
   try {
-    await docClient.send(
+    const ddb = deps.docClient || (docClient as unknown as DisconnectDeps['docClient']);
+    await ddb!.send(
       new DeleteCommand({
-        TableName: TABLE_NAME,
+        TableName: deps.tableName || TABLE_NAME,
         Key: {
           PK: `WSCONN#${connectionId}`,
           SK: 'METADATA'
@@ -25,4 +32,7 @@ export const handler = async (
   }
 
   return { statusCode: 200, body: 'Disconnected' };
-};
+}
+
+export const handler = (event: APIGatewayProxyWebsocketEventV2): Promise<APIGatewayProxyResultV2> =>
+  handleDisconnect(event);

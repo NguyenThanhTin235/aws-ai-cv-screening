@@ -1,6 +1,8 @@
 /* Job Board & Candidate Portal Design System Styles */
 
 .jb-container {
+  width: 100%;
+  min-width: 0;
   max-width: 1280px;
   margin: 0 auto;
   padding: 0 16px;
@@ -285,19 +287,35 @@
 
 .jb-workspace-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 28px;
   align-items: start;
 }
 
 @media (min-width: 1024px) {
   .jb-workspace-grid {
-    grid-template-columns: 290px 1fr;
+    grid-template-columns: minmax(0, 290px) minmax(0, 1fr);
   }
 }
 
 /* Aside Filter Panel */
+.jb-workspace-grid > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.jb-page-shell,
+.jb-feed,
+.jb-job-list {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .jb-filter-panel {
+  width: 100%;
+  min-width: 0;
   background-color: var(--color-surface-container-lowest);
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-surface-container-high);
@@ -595,6 +613,8 @@
 
 /* Right Feed: Status Bar */
 .jb-feed-status-bar {
+  width: 100%;
+  min-width: 0;
   background-color: var(--color-surface-container-lowest);
   border-radius: var(--radius-lg);
   padding: 14px 20px;
@@ -1484,6 +1504,8 @@
    COMPACT JOB CARD (SUMMARIZED SEARCH VIEW ACCORDING TO USER SPEC)
    ========================================================================== */
 .jb-job-compact-card {
+  min-width: 0;
+  max-width: 100%;
   background-color: var(--color-surface-container-lowest);
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-surface-container-high);
@@ -1588,6 +1610,7 @@
 
 .jb-compact-top-row {
   display: flex;
+  min-width: 0;
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
@@ -1607,6 +1630,7 @@
 
 .jb-compact-salary {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 5px;
   font-size: 15px;
@@ -1699,4 +1723,145 @@
 .jb-compact-heart-btn.active {
   background-color: var(--color-primary-light);
   border-color: var(--color-primary);
+}
+
+.jb-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 1100;
+  max-width: min(420px, calc(100vw - 32px));
+  background: var(--surface-raised, #ffffff);
+  color: var(--text, #1f201d);
+  border: 1px solid var(--border, #eaeaea);
+  border-left: 4px solid var(--color-primary, #095744);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--overlay-shadow);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.jb-toast-removed {
+  border-left-color: var(--muted, #636361);
+}
+
+.jb-toast-warning {
+  border-left-color: var(--warning, #92400e);
+}
+
+.jb-toast-message {
+  font-weight: 500;
+  color: var(--text, #1f201d);
+}
+
+.jb-toast-close {
+  background: none;
+  border: none;
+  color: var(--muted, #636361);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 2px 4px;
+}
+
+.jb-toast-close:hover {
+  color: var(--text, #1f201d);
+}
+
+@media (max-width: 640px) {
+  .jb-container {
+    padding-inline: 16px;
+  }
+
+  .jb-hero {
+    padding: 36px 0 28px;
+  }
+
+  .jb-search-card {
+    padding: 12px;
+  }
+
+  .jb-search-grid > *,
+  .jb-search-grid input,
+  .jb-search-grid select,
+  .jb-filter-panel > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .jb-filter-panel {
+    padding: 16px;
+    gap: 18px;
+  }
+
+  .jb-feed-status-bar {
+    padding: 14px 16px;
+  }
+
+  .jb-sort-group {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .jb-sort-select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .jb-job-compact-card {
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .jb-compact-top-row {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .jb-compact-top-row > div:first-child {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+
+  .jb-compact-title {
+    overflow-wrap: anywhere;
+  }
+
+  .jb-compact-salary {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .jb-compact-bottom-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .jb-compact-skills-text {
+    flex: 1 1 100%;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .jb-compact-right-meta {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .jb-toast {
+    right: 16px;
+    left: 16px;
+    bottom: 16px;
+    max-width: none;
+  }
 }

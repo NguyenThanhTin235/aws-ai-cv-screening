@@ -3,9 +3,14 @@ import { api } from '../../services/api';
 import type { DsrRequestItem } from '../../types';
 import { formatDsrStatus } from '../../utils/viLabels';
 import { AppDialogModal } from '../../components/common/AppDialogModal';
+import { AdminPageHeader } from '../../components/admin/AdminPageHeader';
+import { AdminSkeleton } from '../../components/admin/AdminSkeleton';
+import { StatusBadge } from '../../components/admin/StatusBadge';
+import { TablePagination, useTablePagination } from '../../components/admin/TablePagination';
 
 export const DsrComplianceManager: React.FC = () => {
   const [requests, setRequests] = useState<DsrRequestItem[]>([]);
+  const pagination = useTablePagination(requests);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -38,7 +43,7 @@ export const DsrComplianceManager: React.FC = () => {
     try {
       const res = await api.approveDsrRequest(confirmApprove.requestId);
       setNotice(
-        `Đã thực thi DSR Anonymization cho ${confirmApprove.requestId}: xóa ${res.summary?.deletedS3Objects ?? 0} file S3, ẩn danh ${res.summary?.anonymizedApplications ?? 0} hồ sơ.`
+        `Đã thực thi ẩn danh hóa dữ liệu cho ${confirmApprove.requestId}: xóa ${res.summary?.deletedS3Objects ?? 0} file S3, ẩn danh ${res.summary?.anonymizedApplications ?? 0} hồ sơ.`
       );
       setConfirmApprove(null);
       await loadRequests();
@@ -75,18 +80,8 @@ export const DsrComplianceManager: React.FC = () => {
   const rejectedCount = requests.filter((r) => r.status === 'REJECTED').length;
 
   return (
-    <div>
-      <div className="ad-header">
-        <div>
-          <h1 className="ad-title">Quản lý và Phê duyệt Yêu cầu Xóa dữ liệu</h1>
-          <p className="ad-subtitle">
-            Thực thi quyền xóa dữ liệu và ẩn danh hóa cá nhân theo Nghị định 13/2023/NĐ-CP
-          </p>
-        </div>
-        <button type="button" className="ad-btn" onClick={loadRequests}>
-          Làm mới
-        </button>
-      </div>
+    <div className="rbac-page">
+      <AdminPageHeader title="Quản lý và phê duyệt yêu cầu xóa dữ liệu" subtitle="Thực thi quyền xóa dữ liệu và ẩn danh hóa cá nhân theo quy định hiện hành." breadcrumbs={['Quản trị', 'Quản trị và tuân thủ', 'Yêu cầu dữ liệu cá nhân']} actions={<button type="button" className="ad-btn" onClick={loadRequests}>Làm mới</button>} />
 
       {notice && (
         <div className="ad-card" style={{ marginBottom: '16px', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}>
@@ -114,7 +109,7 @@ export const DsrComplianceManager: React.FC = () => {
         </div>
       </div>
 
-      {loading && <div className="ad-card">Đang tải danh sách yêu cầu DSR...</div>}
+      {loading && <AdminSkeleton variant="table" rows={6} label="Đang tải danh sách yêu cầu DSR" />}
 
       {!loading && requests.length === 0 && (
         <div className="ad-card" style={{ textAlign: 'center', color: '#475569' }}>
@@ -136,7 +131,7 @@ export const DsrComplianceManager: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {requests.map((r) => (
+              {pagination.paginatedItems.map((r) => (
                 <tr key={r.requestId}>
                   <td style={{ fontFamily: 'monospace', fontSize: '12px' }}>{r.requestId}</td>
                   <td>
@@ -146,17 +141,9 @@ export const DsrComplianceManager: React.FC = () => {
                   <td>{r.reason || '-'}</td>
                   <td>{new Date(r.requestedAt).toLocaleString('vi-VN')}</td>
                   <td>
-                    <span
-                      className={`ad-badge ${
-                        r.status === 'COMPLETED'
-                          ? 'ad-badge-ok'
-                          : r.status === 'PENDING_APPROVAL'
-                          ? 'ad-badge-warn'
-                          : 'ad-badge-muted'
-                      }`}
-                    >
+                    <StatusBadge tone={r.status === 'COMPLETED' ? 'good' : r.status === 'PENDING_APPROVAL' ? 'warn' : r.status === 'REJECTED' ? 'bad' : 'neutral'}>
                       {formatDsrStatus(r.status)}
-                    </span>
+                    </StatusBadge>
                   </td>
                   <td>
                     {r.status === 'PENDING_APPROVAL' ? (
@@ -190,6 +177,7 @@ export const DsrComplianceManager: React.FC = () => {
               ))}
             </tbody>
           </table>
+          <TablePagination totalItems={pagination.totalItems} currentPage={pagination.page} pageSize={pagination.pageSize} onPageChange={pagination.setPage} onPageSizeChange={pagination.setPageSize} itemLabel="yêu cầu" />
         </div>
       )}
 

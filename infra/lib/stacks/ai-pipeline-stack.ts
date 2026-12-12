@@ -34,6 +34,7 @@ export class AiPipelineStack extends cdk.Stack {
   public readonly webSocketApi: apigwv2.WebSocketApi;
   public readonly webSocketStage: apigwv2.WebSocketStage;
   public readonly notifyFunction: nodejs.NodejsFunction;
+  public readonly pipelineFunctions: nodejs.NodejsFunction[];
 
   constructor(scope: Construct, id: string, props: AiPipelineStackProps) {
     super(scope, id, props);
@@ -218,6 +219,7 @@ export class AiPipelineStack extends cdk.Stack {
       }
     });
     mainTable.grantReadData(sendEmailFn);
+    this.pipelineFunctions = [resolveFn, extractFn, scoreFn, persistFn, sendEmailFn];
     sendEmailFn.addToRolePolicy(
       new iam.PolicyStatement({
         sid: 'AllowSesSendEmailPipeline',

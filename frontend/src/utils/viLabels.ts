@@ -91,6 +91,13 @@ export function formatRoleLabel(role?: string): string {
   if (s === 'recruiter') return 'Nhà tuyển dụng';
   if (s === 'admin') return 'Quản trị viên';
   if (s === 'system') return 'Hệ thống AI';
+  if (s === 'super_admin') return 'Quản trị cấp cao';
+  if (s === 'ops_admin') return 'Quản trị vận hành';
+  if (s === 'moderator') return 'Kiểm duyệt viên';
+  if (s === 'company_owner') return 'Chủ sở hữu doanh nghiệp';
+  if (s === 'hiring_manager') return 'Quản lý tuyển dụng';
+  if (s === 'recruiter_member') return 'Thành viên tuyển dụng';
+  if (s === 'interviewer') return 'Người phỏng vấn';
   return role || 'Hệ thống';
 }
 
@@ -112,6 +119,24 @@ export function formatAuditAction(action?: string): string {
   if (s === 'TALENT_POOL_INVITE_SENT' || s === 'TALENT_POOL_INVITED') return 'Gửi lời mời từ Kho tài năng';
   if (s === 'AI_RESCORE_REQUESTED') return 'Yêu cầu AI chấm điểm lại';
   if (s === 'DSR_ANONYMIZED') return 'Ẩn danh hóa dữ liệu theo yêu cầu DSR';
+  if (s === 'ADMIN_ACCOUNT_CREATED') return 'Tạo tài khoản quản trị';
+  if (s === 'ACCOUNT_SUSPENDED') return 'Khóa tài khoản';
+  if (s === 'ACCOUNT_REACTIVATED') return 'Mở khóa tài khoản';
+  if (s === 'PLATFORM_ROLE_CHANGED') return 'Thay đổi vai trò nền tảng';
+  if (s === 'ACCOUNT_FORCE_LOGOUT') return 'Đăng xuất tài khoản trên mọi thiết bị';
+  if (s === 'ACCOUNT_PASSWORD_RESET_REQUESTED') return 'Yêu cầu đặt lại mật khẩu';
+  if (s === 'ROLE_PERMISSIONS_CHANGED') return 'Cập nhật ma trận quyền vai trò';
+  if (s === 'COMPANY_INVITATION_SENT' || s === 'COMPANY_INVITED') return 'Gửi lời mời tham gia doanh nghiệp';
+  if (s === 'COMPANY_INVITATION_ACCEPTED') return 'Chấp nhận lời mời doanh nghiệp';
+  if (s === 'COMPANY_MEMBER_ROLE_CHANGED') return 'Thay đổi vai trò thành viên doanh nghiệp';
+  if (s === 'COMPANY_MEMBER_REMOVED') return 'Gỡ thành viên khỏi doanh nghiệp';
+  if (s === 'DLQ_REDRIVE_ALL') return 'Đẩy lại toàn bộ thông điệp DLQ';
+  if (s === 'DLQ_REDRIVE_SINGLE') return 'Đẩy lại thông điệp DLQ';
+  if (s === 'DLQ_PURGE') return 'Xóa toàn bộ hàng đợi DLQ';
+  if (s === 'DLQ_DELETE') return 'Xóa thông điệp DLQ';
+  if (s === 'INCIDENT_ACKNOWLEDGED') return 'Xác nhận tiếp nhận sự cố';
+  if (s === 'INCIDENT_RESOLVED') return 'Đánh dấu đã xử lý sự cố';
+  if (s === 'INCIDENT_OPEN') return 'Mở sự cố mới';
   return action || 'Thao tác hệ thống';
 }
 
@@ -127,8 +152,10 @@ export function formatAlarmName(name?: string): string {
   const raw = (name || '').trim();
   if (!raw) return 'Cảnh báo hệ thống';
   if (raw.includes('dlq-not-empty')) return 'Hàng đợi lỗi (DLQ) có thông điệp tồn đọng';
+  if (raw.includes('notification-dlq')) return 'Hàng đợi thông báo lỗi có thông điệp tồn đọng';
   if (raw.includes('sfn-executions-failed')) return 'Quy trình chấm điểm AI (Step Functions) gặp lỗi';
   if (raw.includes('api-5xx-spike')) return 'Tỷ lệ lỗi máy chủ API (5xx) tăng cao';
+  if (raw.includes('lambda-errors')) return 'Lambda phát sinh lỗi';
   return raw;
 }
 
@@ -141,4 +168,131 @@ export function formatExecutionStatus(status?: string): string {
   if (s === 'ABORTED') return 'Đã hủy';
   if (s === 'PENDING_REDRIVE') return 'Chờ chạy lại';
   return status || 'Không xác định';
+}
+
+export function formatSeverity(severity?: string): string {
+  const s = (severity || '').trim().toUpperCase();
+  if (s === 'CRITICAL') return 'Nghiêm trọng';
+  if (s === 'HIGH') return 'Cao';
+  if (s === 'WARNING' || s === 'MEDIUM') return 'Cảnh báo';
+  if (s === 'LOW') return 'Thấp';
+  if (s === 'INFO') return 'Thông tin';
+  if (s === 'SUCCESS') return 'Thành công';
+  return severity || 'Cảnh báo';
+}
+
+export function formatIncidentStatus(status?: string): string {
+  const s = (status || '').trim().toUpperCase();
+  if (s === 'OPEN') return 'Đang mở';
+  if (s === 'ACKNOWLEDGED') return 'Đã tiếp nhận';
+  if (s === 'RESOLVED') return 'Đã xử lý';
+  if (s === 'CLOSED') return 'Đã đóng';
+  return status || 'Đang mở';
+}
+
+export function formatAccountStatus(status?: string | null): string {
+  const s = (status || '').trim().toUpperCase();
+  if (!s || s === 'ACTIVE') return 'Đang hoạt động';
+  if (s === 'SUSPENDED') return 'Đã khóa';
+  if (s === 'DISABLED') return 'Đã vô hiệu hóa';
+  if (s === 'LOCKED') return 'Tạm khóa';
+  if (s === 'PENDING' || s === 'UNCONFIRMED') return 'Chờ xác nhận';
+  if (s === 'ANONYMIZED') return 'Đã ẩn danh';
+  return status || 'Đang hoạt động';
+}
+
+export function formatMonitoringRange(range?: string): string {
+  const s = (range || '').trim().toLowerCase();
+  if (s === '1h') return '1 giờ';
+  if (s === '6h') return '6 giờ';
+  if (s === '24h') return '24 giờ';
+  if (s === '7d') return '7 ngày';
+  if (s === '30d') return '30 ngày';
+  return range || '24 giờ';
+}
+
+export function formatMetricStatusCode(code?: string): string {
+  const s = (code || '').trim().toUpperCase().replace(/[_\s-]+/g, '');
+  if (s === 'COMPLETE') return 'Dữ liệu đầy đủ';
+  if (s === 'PARTIALDATA') return 'Dữ liệu một phần';
+  if (s === 'INTERNALERROR') return 'Lỗi nội bộ';
+  if (s === 'FORBIDDEN') return 'Không có quyền';
+  return 'Chỉ số CloudWatch';
+}
+
+export function formatAlarmHistoryType(type?: string): string {
+  const s = (type || '').trim().toUpperCase().replace(/[_\s-]+/g, '');
+  if (s === 'STATEUPDATE') return 'Cập nhật trạng thái';
+  if (s === 'CONFIGURATIONUPDATE') return 'Cập nhật cấu hình';
+  if (s === 'ACTION') return 'Thực thi hành động';
+  return type || 'Thay đổi trạng thái';
+}
+
+export function formatStepEventType(type?: string): string {
+  const s = (type || '').trim().toUpperCase().replace(/[_\s-]+/g, '');
+  const labels: Record<string, string> = {
+    EXECUTIONSTARTED: 'Bắt đầu quy trình',
+    EXECUTIONSUCCEEDED: 'Quy trình hoàn tất thành công',
+    EXECUTIONFAILED: 'Quy trình thất bại',
+    EXECUTIONABORTED: 'Quy trình đã hủy',
+    EXECUTIONTIMEDOUT: 'Quy trình hết thời gian',
+    TASKSTATEENTERED: 'Bắt đầu bước xử lý',
+    TASKSTATEEXITED: 'Hoàn tất bước xử lý',
+    TASKSCHEDULED: 'Đã lên lịch bước xử lý',
+    TASKSTARTED: 'Bắt đầu bước xử lý',
+    TASKSUCCEEDED: 'Bước xử lý thành công',
+    TASKFAILED: 'Bước xử lý thất bại',
+    TASKTIMEDOUT: 'Bước xử lý hết thời gian',
+    LAMBDAFUNCTIONSCHEDULED: 'Đã lên lịch hàm Lambda',
+    LAMBDAFUNCTIONSTARTED: 'Bắt đầu hàm Lambda',
+    LAMBDAFUNCTIONSUCCEEDED: 'Hàm Lambda chạy thành công',
+    LAMBDAFUNCTIONFAILED: 'Hàm Lambda chạy thất bại',
+    LAMBDAFUNCTIONTIMEDOUT: 'Hàm Lambda hết thời gian',
+    CHOICESTATEENTERED: 'Bắt đầu bước lựa chọn nhánh',
+    CHOICESTATEEXITED: 'Hoàn tất bước lựa chọn nhánh',
+    PASSSTATEENTERED: 'Bắt đầu bước chuyển tiếp',
+    PASSSTATEEXITED: 'Hoàn tất bước chuyển tiếp',
+    FAILSTATEENTERED: 'Bắt đầu bước báo lỗi',
+    SUCCEEDSTATEENTERED: 'Bắt đầu bước kết thúc thành công'
+  };
+  return labels[s] || type || 'Sự kiện';
+}
+
+export function formatCvVersionType(versionType?: string): string {
+  const s = (versionType || 'ORIGINAL').trim().toUpperCase();
+  if (s === 'ORIGINAL') return 'Bản gốc';
+  if (s === 'GENERAL_IMPROVED') return 'Cải thiện tổng thể';
+  if (s === 'JOB_OPTIMIZED') return 'Tối ưu theo việc làm';
+  if (s === 'RESTORED') return 'Bản khôi phục';
+  return versionType || 'Bản gốc';
+}
+
+export function formatCvSection(section?: string): string {
+  const s = (section || '').trim().toUpperCase();
+  if (s === 'SUMMARY') return 'Tóm tắt chuyên môn';
+  if (s === 'WORK_EXPERIENCE') return 'Kinh nghiệm làm việc';
+  if (s === 'PROJECTS') return 'Dự án tiêu biểu';
+  if (s === 'SKILLS') return 'Kỹ năng';
+  if (s === 'EDUCATION') return 'Học vấn';
+  if (s === 'CERTIFICATIONS') return 'Chứng chỉ';
+  if (s === 'HEADER') return 'Thông tin đầu trang';
+  return section || 'Nội dung CV';
+}
+
+export function formatConsentStatus(status?: string): string {
+  const s = (status || '').trim().toUpperCase();
+  if (s === 'GRANTED') return 'Đã đồng ý';
+  if (s === 'REVOKED') return 'Đã thu hồi';
+  if (s === 'WITHDRAWN') return 'Đã rút lại';
+  if (s === 'ACTIVE') return 'Đang hiệu lực';
+  return status || 'Đã cập nhật';
+}
+
+export function formatConsentPurpose(purpose?: string): string {
+  const s = (purpose || '').trim().toUpperCase();
+  if (s === 'AI_SCREENING') return 'Sàng lọc và đánh giá CV bằng AI';
+  if (s === 'ACCOUNT_REGISTRATION') return 'Đăng ký tài khoản';
+  if (s === 'DATA_PROCESSING') return 'Xử lý dữ liệu cá nhân';
+  if (s === 'MARKETING') return 'Nhận thông báo tuyển dụng';
+  return purpose || 'Xử lý dữ liệu';
 }

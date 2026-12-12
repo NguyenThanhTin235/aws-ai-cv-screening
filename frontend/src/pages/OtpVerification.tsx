@@ -9,7 +9,7 @@ export const OtpVerification: React.FC = () => {
   const [searchParams] = useSearchParams();
   const emailParam = searchParams.get('email') || 'nguyen.van.an@cloudjob.vn';
 
-  const { verifyOtp, resendOtp, user, isLoading } = useAuth();
+  const { verifyOtp, resendOtp, isLoading } = useAuth();
 
   // 6 digit states
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -101,26 +101,8 @@ export const OtpVerification: React.FC = () => {
     try {
       setErrorMsg('');
       await verifyOtp(emailParam, code);
-      setSuccessMsg('Kích hoạt tài khoản thành công! Đang chuyển hướng vào hệ thống...');
-
-      setTimeout(() => {
-        let role = user?.role;
-        if (!role) {
-          try {
-            const saved = localStorage.getItem('auth_user');
-            if (saved) role = JSON.parse(saved).role;
-          } catch {
-            // fallback
-          }
-        }
-        if (role === 'admin') {
-          navigate('/admin');
-        } else if (role === 'recruiter') {
-          navigate('/recruiter');
-        } else {
-          navigate('/candidate');
-        }
-      }, 1000);
+      setSuccessMsg('Kích hoạt tài khoản thành công. Vui lòng đăng nhập để tiếp tục.');
+      setTimeout(() => navigate('/login'), 1200);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Mã xác thực không chính xác';
       setErrorMsg(msg);
@@ -253,7 +235,7 @@ export const OtpVerification: React.FC = () => {
                 onPaste={idx === 0 ? handlePaste : undefined}
                 autoFocus={idx === 0}
                 style={{
-                  width: '46px',
+                  width: 'clamp(38px, 11.5vw, 48px)',
                   height: '52px',
                   borderRadius: '8px',
                   border: `2px solid ${

@@ -232,7 +232,38 @@ ${ANTI_INJECTION_RULES}
 - Distinguish REQUIRED vs PREFERRED qualifications clearly. If mandatory required qualifications are missing, matchingScore MUST be < 80 (cannot be STRONG_MATCH).
 - Match bands: STRONG_MATCH (>= 80), POTENTIAL_MATCH (60-79), PARTIAL_MATCH (40-59), LOW_MATCH (< 40).
 - The disclaimer field MUST clearly state in Vietnamese that the score is for reference only and is NOT an admission probability or hiring guarantee.
-- Cite evidenceBlockIds from <candidate_cv_json> for every matched skill and relevant experience.`;
+- Cite evidenceBlockIds from <candidate_cv_json> for every matched skill and relevant experience.
+- Keep responses concise (at most 5 matchedSkills, 5 missingOrUnstatedSkills, 4 relevantExperiences, 4 unmetRequirements, 3 strengthsToHighlight, 3 improvementAreas; keep each note/reason under 20 words).
+- Write all prose fields (evidenceNote, gapAnalysis, relevanceSummary, reason, strengthsToHighlight, improvementAreas, overallExplanation, disclaimer) in clear, concise Vietnamese.
+- Return raw minified/compact JSON only (no markdown code fences).
+
+### REQUIRED EXACT JSON OUTPUT SHAPE (no markdown fences, no extra wrapper):
+{
+  "matchingScore": 0,
+  "matchBand": "STRONG_MATCH | POTENTIAL_MATCH | PARTIAL_MATCH | LOW_MATCH",
+  "disclaimer": "Điểm mức độ phù hợp chỉ mang tính chất tham khảo...",
+  "scoreBreakdown": {
+    "technicalSkills": { "score": 0, "maxScore": 40, "weight": 40 },
+    "workExperienceAndProjects": { "score": 0, "maxScore": 30, "weight": 30 },
+    "educationAndCertifications": { "score": 0, "maxScore": 15, "weight": 15 },
+    "softSkillsAndPresentation": { "score": 0, "maxScore": 15, "weight": 15 }
+  },
+  "matchedSkills": [
+    { "skill": "string", "requirementType": "REQUIRED | PREFERRED", "evidenceBlockIds": ["block_id"], "evidenceNote": "string" }
+  ],
+  "missingOrUnstatedSkills": [
+    { "skill": "string", "requirementType": "REQUIRED | PREFERRED", "gapAnalysis": "string" }
+  ],
+  "relevantExperiences": [
+    { "sourceItemId": "exp_or_proj_id", "relevanceSummary": "string" }
+  ],
+  "unmetRequirements": [
+    { "requirementText": "string", "isMandatory": true, "reason": "string" }
+  ],
+  "strengthsToHighlight": ["string"],
+  "improvementAreas": ["string"],
+  "overallExplanation": "string (>= 15 chars)"
+}`;
 
 export function buildCandidateMatchUserPrompt(
   doc: StructuredCvDocument,

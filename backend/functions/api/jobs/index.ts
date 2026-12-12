@@ -11,7 +11,7 @@ import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import {
   requireAuth,
-  assertRole,
+  assertPermission,
   assertCompanyAccess,
   assertJobOwnership,
   AuthError
@@ -69,7 +69,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 0. GET /api/v1/jobs/my (Recruiter: strictly list ONLY jobs owned by this recruiter)
     if (method === 'GET' && path.endsWith('/jobs/my')) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      if (user.platformRole !== 'super_admin') assertPermission(user, 'company:read');
 
       let items: JobEntity[] = [];
       if (user.companyId) {
@@ -88,11 +88,11 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         items = (res.Items || []) as JobEntity[];
       }
 
-      // Strict per-recruiter isolation: never return jobs created by other recruiters
-      if (user.role === 'recruiter') {
-        items = items.filter((j) =>
-          j.createdBy ? j.createdBy === user.userId : j.companyId === user.companyId
-        );
+      // Company owners and hiring managers see company jobs; recruiter members see their own only.
+      if (user.companyRole === 'recruiter_member') {
+        items = items.filter((job) => job.createdBy === user.userId);
+      } else if (user.platformRole !== 'super_admin' && user.platformRole !== 'recruiter') {
+        items = [];
       }
 
       const normalized = items.map((j) => ({
@@ -251,7 +251,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 4. POST /api/v1/jobs (Create new Job by Recruiter)
     if (method === 'POST') {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
+      assertPermission(user, 'jobs:create');
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu nội dung tuyển dụng (Request body empty)', 400);
@@ -376,7 +376,6 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 5. PATCH /api/v1/jobs/{id}/status (Toggle Status OPEN / CLOSED)
     if (method === 'PATCH' && path.endsWith('/status') && pathParams.id) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
 
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
@@ -397,7 +396,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       const body = event.body ? JSON.parse(event.body) : {};
       const newStatus = body.status === 'CLOSED' ? 'CLOSED' : 'OPEN';
 
-      if (existing.Item.moderationStatus === 'SUSPENDED' && user.role !== 'admin' && newStatus === 'OPEN') {
+      if (existing.Item.moderationStatus === 'SUSPENDED' && user.platformRole !== 'super_admin' && newStatus === 'OPEN') {
         return errorResponse(
           'FORBIDDEN',
           'Tin tuyển dụng đang bị quản trị viên tạm khóa, không thể tự mở lại.',
@@ -432,7 +431,6 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 6. PUT /api/v1/jobs/{id} (Update Job & Rubric by Owner Recruiter)
     if (method === 'PUT' && pathParams.id) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
 
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
@@ -477,7 +475,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       const now = new Date().toISOString();
-      const requiresReview = user.role !== 'admin';
+      const requiresReview = user.platformRole !== 'super_admin';
       const wasSuspended = existing.Item.moderationStatus === 'SUSPENDED';
 
       const updatedItem: Record<string, unknown> = {
@@ -544,7 +542,6 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 7. DELETE /api/v1/jobs/{id} (Delete Job by Owner Recruiter)
     if (method === 'DELETE' && pathParams.id) {
       const user = requireAuth(event);
-      assertRole(user, ['recruiter', 'admin']);
 
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;

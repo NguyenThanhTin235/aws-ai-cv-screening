@@ -1,4 +1,5 @@
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+import { AdminUserGlobalSignOutCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -10,12 +11,12 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   DeleteCommand,
   GetCommand,
-  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
+import { PERMISSION_CATALOG, resolveEffectivePermissions, toCoarseRole, type AccountStatus, type CompanyRole, type PlatformRole, type Permission } from '../../../shared/rbac/permissions.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import {
   requireAuth,
@@ -24,6 +25,8 @@ import {
 } from '../../../shared/tenant-guard.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
+const USER_POOL_ID = process.env.USER_POOL_ID || '';
+const defaultCognito = new CognitoIdentityProviderClient({ region });
 const QUARANTINE_BUCKET = process.env.QUARANTINE_BUCKET || 'cv-portal-dev-quarantine-145443242997';
 const defaultS3 = new S3Client({ region });
 
@@ -32,6 +35,8 @@ export interface UsersDeps {
   s3Client?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
   tableName?: string;
   bucketName?: string;
+  cognitoClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  userPoolId?: string;
 }
 
 export interface UserProfileEntity {
@@ -62,6 +67,8 @@ export async function handleUsers(
   const s3 = deps.s3Client || (defaultS3 as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
   const tableName = deps.tableName || TABLE_NAME;
   const bucketName = deps.bucketName || QUARANTINE_BUCKET;
+  const cognito = deps.cognitoClient || (defaultCognito as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const userPoolId = deps.userPoolId ?? USER_POOL_ID;
 
   const method = event.httpMethod || 'GET';
   const path = event.path || '';
@@ -69,6 +76,54 @@ export async function handleUsers(
 
   try {
     const user = requireAuth(event);
+
+    if (method === 'GET' && path.endsWith('/users/me/permissions')) {
+      const [profileRes, platformRoleRes, companyRoleRes] = await Promise.all([
+        ddb.send(new GetCommand({ TableName: tableName, Key: { PK: `USER#${user.userId}`, SK: 'PROFILE' } })),
+        ddb.send(new GetCommand({ TableName: tableName, Key: { PK: 'RBAC#ROLE', SK: `ROLE#${user.platformRole}` } })),
+        user.companyRole
+          ? ddb.send(new GetCommand({ TableName: tableName, Key: { PK: 'RBAC#ROLE', SK: `ROLE#${user.companyRole}` } }))
+          : Promise.resolve({ Item: undefined })
+      ]);
+      const profile = profileRes.Item as Record<string, unknown> | undefined;
+      const platformRole = typeof profile?.platformRole === 'string' ? profile.platformRole as PlatformRole : user.platformRole;
+      const companyRole = typeof profile?.companyRole === 'string' ? profile.companyRole as CompanyRole : user.companyRole;
+      const accountStatus = typeof profile?.accountStatus === 'string' ? profile.accountStatus as AccountStatus : user.accountStatus;
+      if (accountStatus !== 'ACTIVE') {
+        throw new AuthError('Tài khoản hiện không hoạt động.', 403, 'ACCOUNT_SUSPENDED');
+      }
+      const overrides: Partial<Record<PlatformRole | CompanyRole, Permission[]>> = {};
+      const platformOverride = (platformRoleRes.Item as Record<string, unknown> | undefined)?.permissions;
+      const companyOverride = (companyRoleRes.Item as Record<string, unknown> | undefined)?.permissions;
+      const knownCodes = new Set(PERMISSION_CATALOG.map(({ code }) => code));
+      if (Array.isArray(platformOverride)) overrides[platformRole] = platformOverride.filter((code): code is Permission => typeof code === 'string' && knownCodes.has(code as Permission));
+      if (companyRole && Array.isArray(companyOverride)) overrides[companyRole] = companyOverride.filter((code): code is Permission => typeof code === 'string' && knownCodes.has(code as Permission));
+      return successResponse({
+        userId: user.userId,
+        email: String(profile?.email || user.email),
+        fullName: String(profile?.fullName || user.fullName || ''),
+        role: toCoarseRole(platformRole),
+        platformRole,
+        companyId: String(profile?.companyId || user.companyId || '') || undefined,
+        companyRole,
+        accountStatus,
+        permissions: resolveEffectivePermissions(platformRole, companyRole, overrides),
+        tokenVersion: Number(profile?.tokenVersion || user.tokenVersion || 1)
+      });
+    }
+
+    if (method === 'POST' && path.endsWith('/users/me/logout-all')) {
+      if (!userPoolId) return errorResponse('SERVICE_UNAVAILABLE', 'Dịch vụ xác thực chưa được cấu hình.', 503);
+      await cognito.send(new AdminUserGlobalSignOutCommand({ UserPoolId: userPoolId, Username: user.cognitoUsername || user.userId }));
+      const now = new Date().toISOString();
+      await ddb.send(new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `USER#${user.userId}`, SK: 'PROFILE' },
+        UpdateExpression: 'SET tokenVersion = if_not_exists(tokenVersion, :zero) + :one, updatedAt = :now',
+        ExpressionAttributeValues: { ':zero': 0, ':one': 1, ':now': now }
+      }));
+      return successResponse({ loggedOutEverywhere: true, tokenVersion: (user.tokenVersion || 0) + 1 });
+    }
 
     // 1. GET /api/v1/users/me or /api/v1/candidate/profile
     if (method === 'GET' && (path.endsWith('/users/me') || path.endsWith('/candidate/profile'))) {
@@ -118,34 +173,54 @@ export async function handleUsers(
       const body = JSON.parse(event.body);
       const now = new Date().toISOString();
 
-      const updatedProfile: UserProfileEntity = {
+      const safeProfile = {
         PK: `USER#${user.userId}`,
         SK: 'PROFILE',
-        GSI1PK: `ROLE#${user.role.toUpperCase()}`,
-        GSI1SK: `CREATED#${now}`,
-        entityType: 'USER_PROFILE',
+        entityType: 'USER_PROFILE' as const,
         userId: user.userId,
         email: user.email,
-        fullName: body.fullName || user.fullName || user.email.split('@')[0],
-        phone: body.phone || '',
+        fullName: typeof body.fullName === 'string' ? body.fullName.trim() : user.fullName || user.email.split('@')[0],
+        phone: typeof body.phone === 'string' ? body.phone.trim() : '',
+        title: typeof body.title === 'string' ? body.title.trim() : '',
+        bio: typeof body.bio === 'string' ? body.bio : '',
+        skills: Array.isArray(body.skills) ? body.skills.filter((skill: unknown): skill is string => typeof skill === 'string') : [],
+        avatarUrl: typeof body.avatarUrl === 'string' ? body.avatarUrl : '',
         role: user.role,
-        companyId: body.companyId || user.companyId,
-        title: body.title || '',
-        bio: body.bio || '',
-        skills: Array.isArray(body.skills) ? body.skills : [],
-        avatarUrl: body.avatarUrl || '',
-        createdAt: body.createdAt || now,
+        companyId: user.companyId,
         updatedAt: now
       };
 
-      await ddb.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: updatedProfile
-        })
-      );
+      await ddb.send(new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: safeProfile.PK, SK: safeProfile.SK },
+        UpdateExpression: 'SET entityType = :entity, userId = :uid, email = :email, fullName = :name, phone = :phone, title = :title, bio = :bio, skills = :skills, avatarUrl = :avatar, #role = :role, GSI1PK = :g1pk, GSI1SK = if_not_exists(GSI1SK, :g1sk), createdAt = if_not_exists(createdAt, :created), updatedAt = :updated' +
+          (user.companyId ? ', companyId = :companyId, GSI2PK = :g2pk, GSI2SK = :g2sk' : ''),
+        ExpressionAttributeNames: { '#role': 'role' },
+        ExpressionAttributeValues: {
+          ':entity': safeProfile.entityType,
+          ':uid': safeProfile.userId,
+          ':email': safeProfile.email,
+          ':name': safeProfile.fullName,
+          ':phone': safeProfile.phone,
+          ':title': safeProfile.title,
+          ':bio': safeProfile.bio,
+          ':skills': safeProfile.skills,
+          ':avatar': safeProfile.avatarUrl,
+          ':role': safeProfile.role,
+          ':g1pk': `ROLE#${user.role.toUpperCase()}`,
+          ':g1sk': `CREATED#${now}`,
+          ':created': now,
+          ':updated': now,
+          ...(user.companyId ? {
+            ':companyId': user.companyId,
+            ':g2pk': `COMPANY#${user.companyId}`,
+            ':g2sk': `MEMBER#${user.userId}`
+          } : {})
+        },
+        ReturnValues: 'ALL_NEW'
+      }));
 
-      return successResponse(updatedProfile);
+      return successResponse(safeProfile);
     }
 
     // 3. POST /api/v1/users/me/cvs/upload-url (Presigned PUT URL for Candidate CV Vault)

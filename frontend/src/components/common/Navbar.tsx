@@ -28,6 +28,9 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
   const { notifications, unreadCount, openNotification, markAllRead } = useNotifications();
   const navigate = useNavigate();
   const location = useLocation();
+  const isHandbookActive = location.pathname === '/cam-nang' || location.pathname.startsWith('/cam-nang/');
+  const isBlogActive = location.pathname === '/blog' || location.pathname.startsWith('/blog/');
+  const isContactActive = location.pathname === '/lien-he' || location.pathname.startsWith('/lien-he/');
   const isAuthPage =
     location.pathname === '/login' ||
     location.pathname === '/register' ||
@@ -91,7 +94,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
     <header className="site-navbar">
       <div className="site-navbar-container">
         {/* Brand Group */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexShrink: 0 }}>
+        <div className="navbar-brand-group">
           <Link to="/" className="navbar-brand-link">
             <div className="navbar-brand-icon">
               <BrainIcon size={20} color="#ffffff" />
@@ -145,11 +148,11 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               display: 'flex',
               alignItems: 'center',
               fontSize: '14px',
-              fontWeight: '500',
-              color: 'var(--color-on-surface-variant)',
-              borderBottom: '2px solid transparent',
+              fontWeight: isHandbookActive ? '700' : '500',
+              color: isHandbookActive ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)',
+              borderBottom: isHandbookActive ? '2px solid var(--color-primary-container)' : '2px solid transparent',
               textDecoration: 'none',
-              transition: 'color 0.15s ease'
+              transition: 'all 0.15s ease'
             }}
           >
             Cẩm nang
@@ -162,11 +165,11 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               display: 'flex',
               alignItems: 'center',
               fontSize: '14px',
-              fontWeight: '500',
-              color: 'var(--color-on-surface-variant)',
-              borderBottom: '2px solid transparent',
+              fontWeight: isBlogActive ? '700' : '500',
+              color: isBlogActive ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)',
+              borderBottom: isBlogActive ? '2px solid var(--color-primary-container)' : '2px solid transparent',
               textDecoration: 'none',
-              transition: 'color 0.15s ease'
+              transition: 'all 0.15s ease'
             }}
           >
             Blog
@@ -179,11 +182,11 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               display: 'flex',
               alignItems: 'center',
               fontSize: '14px',
-              fontWeight: '500',
-              color: 'var(--color-on-surface-variant)',
-              borderBottom: '2px solid transparent',
+              fontWeight: isContactActive ? '700' : '500',
+              color: isContactActive ? 'var(--color-primary-container)' : 'var(--color-on-surface-variant)',
+              borderBottom: isContactActive ? '2px solid var(--color-primary-container)' : '2px solid transparent',
               textDecoration: 'none',
-              transition: 'color 0.15s ease'
+              transition: 'all 0.15s ease'
             }}
           >
             Liên hệ
@@ -191,7 +194,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
         </nav>
 
         {/* Right Action Icons & User Dropdown */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+        <div className="navbar-actions-group">
           {isAuthPage ? (
             /* Auth Pages (Login / Register): Hide [Đăng tin ngay], [Đăng ký], [Đăng nhập] - Show clean Support link */
             <a
@@ -261,7 +264,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
                       position: 'absolute',
                       right: 0,
                       top: '44px',
-                      width: '300px',
+                      width: 'min(320px, calc(100vw - 24px))',
                       backgroundColor: '#ffffff',
                       border: '1px solid #e2e8f0',
                       borderRadius: '10px',
@@ -335,8 +338,8 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               {role === 'recruiter' ? (
                 <Link
                   to="/recruiter?create=1"
+                  className="navbar-desktop-btn"
                   style={{
-                    display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
                     padding: '7px 14px',
@@ -356,8 +359,8 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               ) : role === 'admin' ? (
                 <Link
                   to="/admin"
+                  className="navbar-desktop-btn"
                   style={{
-                    display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
                     padding: '7px 14px',
@@ -376,8 +379,8 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
               ) : (
                 <Link
                   to="/candidate"
+                  className="navbar-desktop-btn"
                   style={{
-                    display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
                     padding: '7px 14px',
@@ -440,7 +443,7 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
                     {user.fullName ? user.fullName.charAt(0).toUpperCase() : <UserIcon size={16} color="#ffffff" />}
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left', lineHeight: 1.2 }}>
+                  <div className="navbar-user-meta">
                     <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--color-on-surface)' }}>
                       {user.fullName}
                     </span>
@@ -714,27 +717,27 @@ export const Navbar: React.FC<NavbarProps> = ({ hideAuthButtons = false }) => {
             >
               Tuyển dụng
             </Link>
-            <a
-              href="#cam-nang"
-              className="navbar-mobile-link"
+            <Link
+              to="/cam-nang"
+              className={`navbar-mobile-link ${isHandbookActive ? 'active' : ''}`}
               onClick={() => setIsMobileMenuOpen(false)}
             >
               Cẩm nang
-            </a>
-            <a
-              href="#blog"
-              className="navbar-mobile-link"
+            </Link>
+            <Link
+              to="/blog"
+              className={`navbar-mobile-link ${isBlogActive ? 'active' : ''}`}
               onClick={() => setIsMobileMenuOpen(false)}
             >
               Blog
-            </a>
-            <a
-              href="#lien-he"
-              className="navbar-mobile-link"
+            </Link>
+            <Link
+              to="/lien-he"
+              className={`navbar-mobile-link ${isContactActive ? 'active' : ''}`}
               onClick={() => setIsMobileMenuOpen(false)}
             >
               Liên hệ
-            </a>
+            </Link>
           </div>
 
           {!isAuthenticated && (

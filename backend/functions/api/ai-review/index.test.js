@@ -151,3 +151,88 @@ test('POST /talent-pool rejects when consentTalentPool is false (BR-POOL-02)', a
   );
   assert.equal(res.statusCode, 403);
 });
+
+function makeInterviewerEvent(overrides = {}) {
+  return makeEvent({
+    headers: {
+      'x-mock-user-id': 'usr_interviewer_1',
+      'x-mock-email': 'interviewer@example.test',
+      'x-mock-platform-role': 'recruiter',
+      'x-mock-company-role': 'interviewer',
+      'x-mock-company-id': 'comp_1'
+    },
+    ...overrides
+  });
+}
+
+function makeApplicationAndJobDdb() {
+  return {
+    async send(command) {
+      if (command.constructor.name === 'GetCommand') {
+        if (command.input.Key.PK.startsWith('APP#')) {
+          return { Item: { applicationId: 'app_1', companyId: 'comp_1', candidateId: 'usr_cand_1', jobId: 'job_1' } };
+        }
+        if (command.input.Key.PK.startsWith('JOB#')) {
+          return { Item: { jobId: 'job_1', companyId: 'comp_1', createdBy: 'usr_other' } };
+        }
+      }
+      if (command.constructor.name === 'QueryCommand') return { Items: [] };
+      return {};
+    }
+  };
+}
+
+test('Interviewer can read an application AI report', async () => {
+  const response = await handleAiReview(makeInterviewerEvent(), { docClient: makeApplicationAndJobDdb() });
+  assert.equal(response.statusCode, 200);
+});
+
+test('Interviewer can submit a comment review without a hiring decision', async () => {
+  const response = await handleAiReview(
+    makeInterviewerEvent({
+      httpMethod: 'POST',
+      path: '/api/v1/applications/app_1/reviews',
+      body: JSON.stringify({ rating: 4, comment: 'Đã rà soát kinh nghiệm chuyên môn.', decision: 'COMMENT' })
+    }),
+    { docClient: makeApplicationAndJobDdb() }
+  );
+  assert.equal(response.statusCode, 200);
+});
+
+test('Interviewer cannot rescore, submit a decision, write manual scores, or manage talent pool', async () => {
+  const requests = [
+    { httpMethod: 'POST', path: '/api/v1/applications/app_1/rescore' },
+    {
+      httpMethod: 'POST',
+      path: '/api/v1/applications/app_1/reviews',
+      body: JSON.stringify({ rating: 4, comment: 'Đề nghị tuyển dụng.', decision: 'SHORTLIST' })
+    },
+    {
+      httpMethod: 'POST',
+      path: '/api/v1/applications/app_1/reviews',
+      body: JSON.stringify({ rating: 4, comment: 'Đánh giá thủ công.', manualScores: { technicalSkills: 30 } })
+    },
+    { httpMethod: 'POST', path: '/api/v1/talent-pool', body: JSON.stringify({ applicationId: 'app_1' }) }
+  ];
+  for (const request of requests) {
+    const response = await handleAiReview(makeInterviewerEvent(request), { docClient: makeApplicationAndJobDdb() });
+    assert.equal(response.statusCode, 403, request.path);
+    assert.equal(JSON.parse(response.body).error.code, 'FORBIDDEN', request.path);
+  }
+});
+
+test('Recruiter member cannot read reports for another member job', async () => {
+  const response = await handleAiReview(
+    makeEvent({
+      headers: {
+        'x-mock-user-id': 'usr_member_1',
+        'x-mock-platform-role': 'recruiter',
+        'x-mock-company-role': 'recruiter_member',
+        'x-mock-company-id': 'comp_1'
+      }
+    }),
+    { docClient: makeApplicationAndJobDdb() }
+  );
+  assert.equal(response.statusCode, 403);
+  assert.equal(JSON.parse(response.body).error.code, 'FORBIDDEN');
+});

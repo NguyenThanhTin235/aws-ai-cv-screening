@@ -16,18 +16,7 @@ const env: cdk.Environment = {
   region: config.region
 };
 
-// 1. Auth & Edge Stack (Cognito User Pool, App Client, RBAC Groups, WAF)
-const authAndEdgeStack = new AuthAndEdgeStack(
-  app,
-  `${config.projectName}-${config.stage}-auth-and-edge`,
-  {
-    env,
-    config,
-    description: `Auth & Edge Stack for ${config.projectName} (${config.stage})`
-  }
-);
-
-// 2. Storage & Queue Stack (S3 Quarantine, DynamoDB Main Table, SQS, DLQ, KMS)
+// 1. Storage & Queue Stack (S3 Quarantine, DynamoDB Main Table, SQS, DLQ, KMS)
 const storageAndQueueStack = new StorageAndQueueStack(
   app,
   `${config.projectName}-${config.stage}-storage-and-queue`,
@@ -37,6 +26,20 @@ const storageAndQueueStack = new StorageAndQueueStack(
     description: `Storage & Queue Stack for ${config.projectName} (${config.stage})`
   }
 );
+
+// 2. Auth & Edge Stack (Cognito User Pool, App Client, RBAC Groups, WAF)
+const authAndEdgeStack = new AuthAndEdgeStack(
+  app,
+  `${config.projectName}-${config.stage}-auth-and-edge`,
+  {
+    env,
+    config,
+    mainTable: storageAndQueueStack.mainTable,
+    encryptionKey: storageAndQueueStack.encryptionKey,
+    description: `Auth & Edge Stack for ${config.projectName} (${config.stage})`
+  }
+);
+authAndEdgeStack.addStackDependency(storageAndQueueStack);
 
 // 3. AI Pipeline & WebSocket Stack (Step Functions, Textract, Bedrock, Pipes, WebSocket)
 const aiPipelineStack = new AiPipelineStack(
@@ -77,6 +80,7 @@ const computeAndApiStack = new ComputeAndApiStack(
       config.stage
     ),
     webAclArn: authAndEdgeStack.webAclArn,
+    monitoredPipelineFunctions: aiPipelineStack.pipelineFunctions,
     description: `Compute & API Stack for ${config.projectName} (${config.stage})`
   }
 );
@@ -96,6 +100,17 @@ const observabilityStack = new ObservabilityStack(
     cvQueue: storageAndQueueStack.cvQueue,
     cvDlq: storageAndQueueStack.cvDlq,
     stateMachine: aiPipelineStack.stateMachine,
+    mainTable: storageAndQueueStack.mainTable,
+    encryptionKey: storageAndQueueStack.encryptionKey,
+    notificationQueue: computeAndApiStack.notificationQueue,
+    notificationDlq: computeAndApiStack.notificationDlq,
+    monitoredFunctions: [
+      computeAndApiStack.healthFunction, computeAndApiStack.jobsFunction, computeAndApiStack.companiesFunction,
+      computeAndApiStack.applicationsFunction, computeAndApiStack.usersFunction, computeAndApiStack.aiReviewFunction,
+      computeAndApiStack.cvAssistantFunction, computeAndApiStack.privacyFunction, computeAndApiStack.dsrAnonymizeFunction,
+      computeAndApiStack.adminFunction, computeAndApiStack.accountsFunction, computeAndApiStack.monitoringFunction,
+      ...aiPipelineStack.pipelineFunctions
+    ],
     description: `Observability & Monitoring Stack for ${config.projectName} (${config.stage})`
   }
 );

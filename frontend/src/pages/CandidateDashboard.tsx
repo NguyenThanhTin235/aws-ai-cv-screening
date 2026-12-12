@@ -1047,7 +1047,7 @@ export const CandidateDashboard: React.FC = () => {
                           type="button"
                           className="cd-btn-secondary"
                           onClick={() => setAppliedJobsLimit(filteredApplications.length)}
-                          style={{ minWidth: '180px' }}
+                          style={{ minWidth: 'min(180px, 100%)', flex: '1 1 160px' }}
                         >
                           Xem thêm đơn ứng tuyển
                         </button>
@@ -1056,7 +1056,7 @@ export const CandidateDashboard: React.FC = () => {
                           type="button"
                           className="cd-btn-secondary"
                           onClick={() => setAppliedJobsLimit(3)}
-                          style={{ minWidth: '180px' }}
+                          style={{ minWidth: 'min(180px, 100%)', flex: '1 1 160px' }}
                         >
                           Thu gọn
                         </button>
@@ -1302,7 +1302,7 @@ export const CandidateDashboard: React.FC = () => {
 
                       return (
                         <article key={job.id} className="cd-saved-card">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1, minWidth: '260px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1, minWidth: 0 }}>
                             <CompanyAvatar name={job.companyName} size={46} />
                             <div className="cd-saved-info">
                               <Link to={`/jobs/${job.id}`} className="cd-saved-title">
@@ -1416,7 +1416,7 @@ export const CandidateDashboard: React.FC = () => {
 
                       return (
                         <article key={job.id} className="cd-saved-card">
-                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', flex: 1, minWidth: '260px' }}>
+                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', flex: 1, minWidth: 0 }}>
                             <CompanyAvatar name={job.companyName} size={46} />
                             <div className="cd-saved-info">
                               <Link to={`/jobs/${job.id}`} className="cd-saved-title">
@@ -1481,7 +1481,7 @@ export const CandidateDashboard: React.FC = () => {
                           type="button"
                           className="cd-btn-secondary"
                           onClick={() => setSimilarJobsLimit(similarJobsList.length)}
-                          style={{ minWidth: '180px' }}
+                          style={{ minWidth: 'min(180px, 100%)', flex: '1 1 160px' }}
                         >
                           Xem thêm việc làm tương tự
                         </button>
@@ -1490,7 +1490,7 @@ export const CandidateDashboard: React.FC = () => {
                           type="button"
                           className="cd-btn-secondary"
                           onClick={() => setSimilarJobsLimit(2)}
-                          style={{ minWidth: '180px' }}
+                          style={{ minWidth: 'min(180px, 100%)', flex: '1 1 160px' }}
                         >
                           Thu gọn
                         </button>
@@ -1595,7 +1595,7 @@ export const CandidateDashboard: React.FC = () => {
                       type="button"
                       className="cd-btn-secondary"
                       onClick={() => setMatchingJobsLimit(matchingJobsList.length)}
-                      style={{ minWidth: '180px' }}
+                      style={{ minWidth: 'min(180px, 100%)', flex: '1 1 160px' }}
                     >
                       Xem thêm việc làm phù hợp
                     </button>
@@ -1604,7 +1604,7 @@ export const CandidateDashboard: React.FC = () => {
                       type="button"
                       className="cd-btn-secondary"
                       onClick={() => setMatchingJobsLimit(3)}
-                      style={{ minWidth: '180px' }}
+                      style={{ minWidth: 'min(180px, 100%)', flex: '1 1 160px' }}
                     >
                       Thu gọn
                     </button>
