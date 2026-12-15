@@ -13,7 +13,7 @@ Hoàn thiện local regression, kiểm chứng hạ tầng dev, lưu các kết 
 - [x] Cập nhật `docs/software/06-test-plan.md` lên phiên bản 2.0 với ma trận Actor, inventory 20 CV PDF và phân biệt test local với live.
 - [x] Backend regression: 135/135 PASS; workflow integration: 5/5 PASS; security defense: 27/27 PASS.
 - [x] Kiểm thử local các luồng presigned-upload validation, magic bytes, idempotency, PII redaction, prompt-injection escaping, rubric/schema validation, RBAC, withdrawal, DSR và WebSocket push.
-- [x] Mô phỏng đồng thời 50 CV ở local in-memory: 50/50 hoàn tất, 0 lỗi/rơi, 50 WebSocket pushes; p95 676.38 ms, tổng 685.13 ms. Số liệu không đại diện AWS latency.
+- [x] Mô phỏng đồng thời 50 CV ở local in-memory: 50/50 hoàn tất, 0 lỗi/rơi, 50 WebSocket pushes; p95 173.20 ms, tổng 175.99 ms. Số liệu không đại diện AWS latency.
 - [x] Ghi nhận line coverage >=85% cho các module PII Redaction, Rubric Scoring và Idempotency trong `docs/software/06-test-plan.md`.
 - [ ] Không thực hiện chấm CV live, rescore/cache verification hoặc đo token usage trên AWS: authenticated live E2E được chủ dự án miễn ngày 15/12/2026. Đây là giới hạn nghiệm thu, không phải PASS.
 - [ ] Không đo WebSocket SLA trên Website; demo ba vai trò và ba lượt liên tiếp được chủ dự án miễn ngày 15/12/2026. Không có screenshot Phase 5.

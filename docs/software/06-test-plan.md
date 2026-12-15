@@ -38,7 +38,7 @@ Bảng này ánh xạ các nhóm Use Case trong `02-use-cases.md` tới test sui
 | WAF synth (`verify-waf.test.mjs`) | 2/2 PASS | `ENABLE_WAF=true`, synth-only; WAF không deploy. |
 | Workflow integration (`workflow-integration.test.mjs`) | 5/5 PASS; exit 0 | In-memory workflow journeys. |
 | Security defense (`security-defense.test.mjs`) | 27/27 PASS; exit 0 | Local security tests; không thay thế external penetration test. |
-| Concurrency (`concurrent-50-cv.mjs`) | 50/50 PASS; 0 lỗi/rơi; 50/50 push; p95 676.38 ms; total 685.13 ms | In-memory simulation; không đại diện AWS latency. |
+| Concurrency (`concurrent-50-cv.mjs`) | 50/50 PASS; 0 lỗi/rơi; 50/50 push; p95 173.20 ms; total 175.99 ms | In-memory simulation; không đại diện AWS latency. |
 | Live API smoke | PASS | Public health HTTP 200 `UP`; jobs endpoint trả 38 job `OPEN`; không xác thực role. |
 | Authenticated live AWS E2E (`run-live-e2e.ps1`) | Owner waiver; không chạy | Bỏ qua theo quyết định chủ dự án 15/12/2026; không chấm live CV. |
 | Live k6 (`concurrent-50-cv.k6.js`) | Ngoại lệ FinOps; không chạy | 50 CV chỉ mô phỏng local để tránh phát sinh Bedrock/Textract cost. |

@@ -29,7 +29,7 @@ Chủ dự án miễn authenticated live E2E (`run-live-e2e.ps1`) và demo Websi
 | WAF synth (`ENABLE_WAF=true`) | 2/2 PASS | Synth-only; WAF không deploy. |
 | Workflow integration | 5/5 PASS | In-memory. |
 | Security defense | 27/27 PASS | Local test; không thay thế penetration test. |
-| Concurrent 50 CV | 50/50; 0 lỗi/rơi; 50 WebSocket pushes | In-memory; p95 676.38 ms, tổng 685.13 ms; không đại diện AWS latency. |
+| Concurrent 50 CV | 50/50; 0 lỗi/rơi; 50 WebSocket pushes | In-memory; p95 173.20 ms, tổng 175.99 ms; không đại diện AWS latency. |
 | Public API smoke | Health HTTP 200 (`UP`); 38 job `OPEN` | Không xác thực role, không chạy luồng xử lý CV. |
 
 ### Line coverage mục tiêu
