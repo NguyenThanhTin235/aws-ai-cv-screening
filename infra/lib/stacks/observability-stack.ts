@@ -47,6 +47,19 @@ export class ObservabilityStack extends cdk.Stack {
 
     const { config, restApi, healthFunction, cvQueue, cvDlq, stateMachine, mainTable, encryptionKey, notificationQueue, notificationDlq, monitoredFunctions } = props;
 
+    // Manage application Lambda log retention here to keep the API stack below CloudFormation's 500-resource limit.
+    const computeLambdaNames = [
+      'health-check', 'jobs', 'companies', 'applications', 'users', 'ai-review',
+      'dsr-anonymize', 'privacy', 'admin', 'accounts-rbac', 'monitoring', 'notification-dispatcher',
+      'notifications-api'
+    ];
+    for (const functionName of computeLambdaNames) {
+      new logs.LogRetention(this, `ComputeLogRetention-${functionName}`, {
+        logGroupName: `/aws/lambda/${config.projectName}-${config.stage}-${functionName}`,
+        retention: logs.RetentionDays.TWO_WEEKS
+      });
+    }
+
     // 1. CloudWatch Dashboard
     this.dashboard = new cloudwatch.Dashboard(this, 'SystemDashboard', {
       dashboardName: `${config.projectName}-${config.stage}-system-dashboard`
@@ -68,10 +81,22 @@ export class ObservabilityStack extends cdk.Stack {
       period: cdk.Duration.minutes(1)
     });
 
-    const lambdaErrors = healthFunction.metricErrors({
-      statistic: 'Sum',
-      period: cdk.Duration.minutes(1)
-    });
+    const lambdaErrors = monitoredFunctions?.length
+      ? new cloudwatch.MathExpression({
+          expression: `SUM([${monitoredFunctions.slice(0, 10).map((_, index) => `e${index}`).join(',')}])`,
+          usingMetrics: Object.fromEntries(
+            monitoredFunctions.slice(0, 10).map((fn, index) => [
+              `e${index}`,
+              fn.metricErrors({ statistic: 'Sum', period: cdk.Duration.minutes(1) })
+            ])
+          ),
+          period: cdk.Duration.minutes(1),
+          label: 'Total Lambda Errors'
+        })
+      : healthFunction.metricErrors({
+          statistic: 'Sum',
+          period: cdk.Duration.minutes(1)
+        });
 
     const lambdaDuration = healthFunction.metricDuration({
       statistic: 'Average',
@@ -162,6 +187,7 @@ export class ObservabilityStack extends cdk.Stack {
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
     });
     this.dlqAlarm.addAlarmAction(snsAction);
+    this.dlqAlarm.addOkAction(snsAction);
 
     this.api5xxAlarm = new cloudwatch.Alarm(this, 'Api5xxErrorsAlarm', {
       alarmName: `${config.projectName}-${config.stage}-api-5xx-spike`,
@@ -173,6 +199,7 @@ export class ObservabilityStack extends cdk.Stack {
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
     });
     this.api5xxAlarm.addAlarmAction(snsAction);
+    this.api5xxAlarm.addOkAction(snsAction);
 
     if (notificationDlq) {
       this.notificationDlqAlarm = new cloudwatch.Alarm(this, 'NotificationDlqMessagesAlarm', {
@@ -185,6 +212,7 @@ export class ObservabilityStack extends cdk.Stack {
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
       });
       this.notificationDlqAlarm.addAlarmAction(snsAction);
+      this.notificationDlqAlarm.addOkAction(snsAction);
     }
 
     if (monitoredFunctions?.length) {
@@ -253,6 +281,7 @@ export class ObservabilityStack extends cdk.Stack {
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING
       });
       this.sfnFailedAlarm.addAlarmAction(snsAction);
+      this.sfnFailedAlarm.addOkAction(snsAction);
     }
 
     // 5. AWS CloudTrail (Management Event Auditing -> S3)

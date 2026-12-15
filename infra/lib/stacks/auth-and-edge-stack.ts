@@ -7,6 +7,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { EnvironmentConfig } from '../../config/environment';
 
@@ -108,9 +109,11 @@ export class AuthAndEdgeStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/auth/post-confirmation/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
       environment: { TABLE_NAME: props.mainTable?.tableName || '' },
       bundling: { minify: true, sourceMap: false, target: 'node20' }
     });
+    // Cognito trigger cannot reference userPool.userPoolArn directly without creating a circular CFN dependency.
     postConfirmationFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['cognito-idp:AdminAddUserToGroup'],
       resources: [cdk.Stack.of(this).formatArn({ service: 'cognito-idp', resource: 'userpool', resourceName: '*' })]
@@ -128,6 +131,7 @@ export class AuthAndEdgeStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/auth/pre-token-generation/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
+      logRetention: logs.RetentionDays.TWO_WEEKS,
       environment: { TABLE_NAME: props.mainTable?.tableName || '' },
       bundling: { minify: true, sourceMap: false, target: 'node20' }
     });
@@ -135,29 +139,14 @@ export class AuthAndEdgeStack extends cdk.Stack {
     if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(preTokenGenerationFn);
     this.userPool.addTrigger(cognito.UserPoolOperation.PRE_TOKEN_GENERATION, preTokenGenerationFn);
 
-    // 2.5 User Pool Domain for Hosted UI & Social IdP redirects
+    // 2.5 User Pool Domain for Hosted UI
     this.userPool.addDomain('CognitoDomain', {
       cognitoDomain: {
-        domainPrefix: `cv-portal-dev-auth-145443242997`
+        domainPrefix: config.cognitoDomainPrefix
       }
     });
 
-    // 2.6 Google Identity Provider (Social Sign-In)
-    let googleProvider: cognito.UserPoolIdentityProviderGoogle | undefined;
-    if (config.googleClientId && config.googleClientSecret) {
-      googleProvider = new cognito.UserPoolIdentityProviderGoogle(this, 'GoogleProvider', {
-        userPool: this.userPool,
-        clientId: config.googleClientId,
-        clientSecretValue: cdk.SecretValue.unsafePlainText(config.googleClientSecret),
-        scopes: ['profile', 'email', 'openid'],
-        attributeMapping: {
-          email: cognito.ProviderAttribute.GOOGLE_EMAIL,
-          fullname: cognito.ProviderAttribute.GOOGLE_NAME
-        }
-      });
-    }
-
-    // 3. User Pool App Client (SPA React Client)
+    // 3. User Pool App Client (SPA React Client - Cognito native auth only)
     this.userPoolClient = new cognito.UserPoolClient(this, 'WebClient', {
       userPool: this.userPool,
       userPoolClientName: `${config.projectName}-${config.stage}-web-client`,
@@ -170,12 +159,7 @@ export class AuthAndEdgeStack extends cdk.Stack {
       idTokenValidity: cdk.Duration.minutes(60),
       refreshTokenValidity: cdk.Duration.days(30),
       preventUserExistenceErrors: true,
-      supportedIdentityProviders: googleProvider
-        ? [
-            cognito.UserPoolClientIdentityProvider.COGNITO,
-            cognito.UserPoolClientIdentityProvider.GOOGLE
-          ]
-        : [cognito.UserPoolClientIdentityProvider.COGNITO],
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
       oAuth: {
         flows: {
           authorizationCodeGrant: true,
@@ -186,22 +170,10 @@ export class AuthAndEdgeStack extends cdk.Stack {
           cognito.OAuthScope.OPENID,
           cognito.OAuthScope.PROFILE
         ],
-        callbackUrls: [
-          'http://localhost:5173/auth/callback',
-          'https://cloudjob.site/auth/callback',
-          'https://main.d20bcjcz3jcxrj.amplifyapp.com/auth/callback'
-        ],
-        logoutUrls: [
-          'http://localhost:5173/login',
-          'https://cloudjob.site/login',
-          'https://main.d20bcjcz3jcxrj.amplifyapp.com/login'
-        ]
+        callbackUrls: config.oauthCallbackUrls,
+        logoutUrls: config.oauthLogoutUrls
       }
     });
-
-    if (googleProvider) {
-      this.userPoolClient.node.addDependency(googleProvider);
-    }
 
     // 4. AWS WAF WebACL (Regional for API Gateway, toggled by config.enableWaf)
     if (config.enableWaf) {
@@ -299,7 +271,7 @@ export class AuthAndEdgeStack extends cdk.Stack {
     });
 
     new cdk.CfnOutput(this, 'CognitoDomainOutput', {
-      value: `cv-portal-dev-auth-145443242997.auth.${config.region}.amazoncognito.com`,
+      value: `${config.cognitoDomainPrefix}.auth.${config.region}.amazoncognito.com`,
       description: 'Cognito Domain for OAuth2 / Hosted UI'
     });
 

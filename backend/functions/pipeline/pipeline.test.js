@@ -259,3 +259,115 @@ test('persistPipelineResult writes EVAL#v001 and GSI1SK on COMPLETED, and skips 
   const skipped = await persistPipelineResult({ persistMode: 'FAILED', failureReason: 'bad' }, { docClient: mockDdb });
   assert.equal(skipped.skipped, true);
 });
+
+test('resolveAndLock rejects malformed input and GuardDuty events without an object key', async () => {
+  await assert.rejects(() => resolveAndLock(null, { docClient: { async send() { return {}; } } }), InvalidPdfError);
+  await assert.rejects(
+    () => resolveAndLock({ detail: { s3ObjectDetails: {} } }, { docClient: { async send() { return {}; } } }),
+    InvalidPdfError
+  );
+});
+
+test('resolveAndLock rejects RESCORE when the application is missing and skips a concurrent cached rescore', async () => {
+  await assert.rejects(
+    () => resolveAndLock(
+      { mode: 'RESCORE', applicationId: 'missing-app' },
+      { docClient: { async send() { return {}; } }, s3Client: { async send() { return {}; } }, bucketName: 'b' }
+    ),
+    ApplicationNotReadyError
+  );
+
+  const mockDdb = {
+    async send(cmd) {
+      if (cmd.constructor.name === 'GetCommand') {
+        return { Item: { applicationId: 'app_1', jobId: 'job_1', candidateId: 'u1', companyId: 'c1', s3Key: 'quarantine/c1/job_1/d1.pdf' } };
+      }
+      const error = new Error('Concurrent update');
+      error.name = 'ConditionalCheckFailedException';
+      throw error;
+    }
+  };
+  const result = await resolveAndLock(
+    { mode: 'RESCORE', applicationId: 'app_1' },
+    { docClient: mockDdb, s3Client: { async send() { return {}; } }, bucketName: 'b' }
+  );
+  assert.equal(result.skip, true);
+  assert.equal(result.reason, 'RESCORE_ALREADY_RUNNING');
+});
+
+test('resolveAndLock skips a concurrent fallback RESCORE after confirming the cached text is absent', async () => {
+  const mockDdb = {
+    async send(cmd) {
+      if (cmd.constructor.name === 'GetCommand') {
+        return { Item: { applicationId: 'app_1', jobId: 'job_1', candidateId: 'u1', companyId: 'c1', s3Key: 'quarantine/c1/job_1/d1.pdf' } };
+      }
+      const error = new Error('Concurrent update');
+      error.name = 'ConditionalCheckFailedException';
+      throw error;
+    }
+  };
+  const mockS3 = {
+    async send(cmd) {
+      if (cmd.constructor.name === 'HeadObjectCommand') throw new Error('NotFound');
+      return { Body: { async transformToByteArray() { return Buffer.from('%PDF-1.7'); } } };
+    }
+  };
+
+  const result = await resolveAndLock(
+    { mode: 'RESCORE', applicationId: 'app_1' },
+    { docClient: mockDdb, s3Client: mockS3, bucketName: 'b' }
+  );
+  assert.equal(result.skip, true);
+  assert.equal(result.reason, 'ALREADY_PROCESSING');
+});
+
+test('resolveAndLock marks a verified Candidate CV Vault document as clean', async () => {
+  const updates = [];
+  const mockDdb = {
+    async send(cmd) {
+      if (cmd.constructor.name === 'GetCommand') {
+        return { Item: { targetType: 'VAULT_CV', userId: 'user_1', cvId: 'cv_1' } };
+      }
+      updates.push(cmd);
+      return {};
+    }
+  };
+  const mockS3 = {
+    async send() {
+      return { Body: { async transformToByteArray() { return Buffer.from('%PDF-1.7'); } } };
+    }
+  };
+
+  const result = await resolveAndLock(
+    { detail: { s3ObjectDetails: { bucketName: 'b', objectKey: 'cv-vault/user_1/cv_1.pdf', versionId: 'null' } } },
+    { docClient: mockDdb, s3Client: mockS3 }
+  );
+  assert.equal(result.skip, true);
+  assert.equal(result.reason, 'VAULT_CV_VERIFIED');
+  assert.equal(result.documentId, 'cv_1');
+  assert.equal(updates.length, 1);
+});
+
+test('resolveAndLock rejects document pointers without an application and missing application records', async () => {
+  await assert.rejects(
+    () => resolveAndLock(
+      { detail: { s3ObjectDetails: { objectKey: 'quarantine/c/j/doc_1.pdf' } } },
+      { docClient: { async send() { return { Item: { documentId: 'doc_1' } }; } } }
+    ),
+    ApplicationNotReadyError
+  );
+
+  const mockDdb = {
+    async send(cmd) {
+      if (cmd.input?.Key?.PK === 'DOC#doc_2') return { Item: { applicationId: 'app_2' } };
+      return {};
+    }
+  };
+  await assert.rejects(
+    () => resolveAndLock(
+      { detail: { s3ObjectDetails: { objectKey: 'quarantine/c/j/doc_2.pdf' } } },
+      { docClient: mockDdb }
+    ),
+    ApplicationNotReadyError
+  );
+});

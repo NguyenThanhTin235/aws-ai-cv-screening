@@ -120,8 +120,7 @@ export function extractUserFromEvent(event: APIGatewayProxyEvent): AuthUser | nu
       claims.sub || claims.username ||
       (event.requestContext.identity as { cognitoIdentityId?: string } | undefined)?.cognitoIdentityId || ''
     );
-    const companyId = String(claims['custom:company_id'] || '') ||
-      (platformRole === 'recruiter' && userId ? `comp_${userId}` : undefined);
+    const companyId = String(claims['custom:company_id'] || '').trim() || undefined;
     const companyRole = normalizeCompanyRole(claims['custom:company_role']);
     const tokenVersionValue = Number(claims['custom:token_version']);
     const rawPermissions = parseGroups(claims['custom:permissions']);

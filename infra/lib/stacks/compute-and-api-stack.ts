@@ -398,7 +398,6 @@ export class ComputeAndApiStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/pipeline/dsr-anonymize/index.ts'),
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
         ...responseCorsEnvironment,
@@ -433,7 +432,6 @@ export class ComputeAndApiStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/api/privacy/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
         ...responseCorsEnvironment,
@@ -465,7 +463,6 @@ export class ComputeAndApiStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/api/admin/index.ts'),
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
         ...responseCorsEnvironment,
@@ -533,7 +530,6 @@ export class ComputeAndApiStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/api/accounts/index.ts'),
       timeout: cdk.Duration.seconds(20),
       memorySize: 512,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
         ...responseCorsEnvironment,
@@ -570,7 +566,6 @@ export class ComputeAndApiStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/api/monitoring/index.ts'),
       timeout: cdk.Duration.seconds(25),
       memorySize: 512,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: { minify: true, sourceMap: false, target: 'node20' },
       environment: {
         ...responseCorsEnvironment,
@@ -880,7 +875,7 @@ export class ComputeAndApiStack extends cdk.Stack {
       environment: {
         TABLE_NAME: mainTable.tableName,
         STAGE: config.stage,
-        SES_SENDER_EMAIL: 'tinthanhn81@gmail.com',
+        SES_SENDER_EMAIL: config.notificationSenderEmail || 'tinthanhn81@gmail.com',
         WS_API_ENDPOINT: props.webSocketCallbackUrl || ''
       },
       bundling: {
@@ -893,9 +888,16 @@ export class ComputeAndApiStack extends cdk.Stack {
     mainTable.grantReadWriteData(notificationDispatcherFn);
     notificationDispatcherFn.addToRolePolicy(
       new iam.PolicyStatement({
-        sid: 'AllowNotificationDispatcherSesAndWs',
-        actions: ['ses:SendEmail', 'ses:SendRawEmail', 'execute-api:ManageConnections'],
-        resources: ['*']
+        sid: 'AllowNotificationDispatcherSes',
+        actions: ['ses:SendEmail', 'ses:SendRawEmail'],
+        resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`]
+      })
+    );
+    notificationDispatcherFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowNotificationDispatcherWs',
+        actions: ['execute-api:ManageConnections'],
+        resources: [props.webSocketManagementApiArn]
       })
     );
     notificationDispatcherFn.addEventSource(

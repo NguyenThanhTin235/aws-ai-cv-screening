@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod';
 
 import {
   AIEvaluationSchema,
@@ -12,6 +13,8 @@ import { aggregateLines } from '../../dist/shared/ai/textract-utils.js';
 import {
   extractPureJson,
   scoreCv,
+  rediscoverTalent,
+  invokeStructuredBedrock,
   InvalidAiOutputError
 } from '../../dist/shared/ai/bedrock-client.js';
 
@@ -172,4 +175,109 @@ test('scoreCv throws InvalidAiOutputError when retry still fails validation', as
   await assert.rejects(() => scoreCv({ userPrompt: 'test', client: mockClient }), (err) => {
     return err instanceof InvalidAiOutputError && err.name === 'InvalidAiOutputError';
   });
+});
+
+test('extractPureJson handles fenced, empty-fence, and plain-text responses', () => {
+  assert.equal(extractPureJson('```json\n{"answer":true}\n```'), '{"answer":true}');
+  assert.equal(extractPureJson('```json\nnot json\n```'), 'not json');
+  assert.equal(extractPureJson('plain response'), 'plain response');
+});
+
+test('scoreCv accepts valid evaluation on first response and defaults absent usage counters', async () => {
+  let calls = 0;
+  const mockClient = {
+    async send(cmd) {
+      calls += 1;
+      assert.equal(cmd.input.modelId, 'model-test');
+      return { output: { message: { content: [{ text: JSON.stringify(makeValidEval()) }] } } };
+    }
+  };
+
+  const output = await scoreCv({ userPrompt: 'test prompt', modelId: 'model-test', client: mockClient });
+  assert.equal(calls, 1);
+  assert.equal(output.evaluation.totalScore, 82);
+  assert.deepEqual(output.usage, { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+});
+
+test('rediscoverTalent validates structured recommendations and rejects malformed output', async () => {
+  const valid = {
+    recommendations: [{
+      candidateId: 'candidate-1',
+      candidateName: 'Candidate One',
+      rediscoveryMatchScore: 88,
+      matchReason: 'The candidate has directly relevant cloud experience.',
+      recommendedAction: 'Invite the candidate for an interview.'
+    }]
+  };
+  const validClient = {
+    async send() {
+      return {
+        output: { message: { content: [{ text: JSON.stringify(valid) }] } },
+        usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 }
+      };
+    }
+  };
+  const result = await rediscoverTalent({ userPrompt: 'match this role', client: validClient });
+  assert.equal(result.result.recommendations[0].candidateId, 'candidate-1');
+  assert.equal(result.usage.totalTokens, 12);
+
+  for (const [text, errorType] of [['not json', SyntaxError], ['{}', InvalidAiOutputError]]) {
+    await assert.rejects(
+      () => rediscoverTalent({ userPrompt: 'match this role', client: { async send() { return { output: { message: { content: [{ text }] } } }; } } }),
+      errorType
+    );
+  }
+});
+
+test('invokeStructuredBedrock returns schema-valid data and applies request settings', async () => {
+  const schema = z.object({ answer: z.string().min(1) });
+  const client = {
+    async send(cmd) {
+      assert.equal(cmd.input.inferenceConfig.maxTokens, 120);
+      assert.equal(cmd.input.inferenceConfig.temperature, 0.3);
+      return { output: { message: { content: [{ text: '{"answer":"ok"}' }] } } };
+    }
+  };
+
+  const output = await invokeStructuredBedrock({
+    systemPrompt: 'Return JSON', userPrompt: 'Answer', schema, maxTokens: 120, temperature: 0.3, client
+  });
+  assert.deepEqual(output.data, { answer: 'ok' });
+  assert.deepEqual(output.usage, { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+});
+
+test('invokeStructuredBedrock retries schema failures and aggregates token usage', async () => {
+  let calls = 0;
+  const client = {
+    async send() {
+      calls += 1;
+      const text = calls === 1 ? '{"answer":7}' : '{"answer":"corrected"}';
+      return {
+        output: { message: { content: [{ text }] } },
+        usage: { inputTokens: calls, outputTokens: 2, totalTokens: calls + 2 }
+      };
+    }
+  };
+
+  const output = await invokeStructuredBedrock({
+    systemPrompt: 'Return JSON', userPrompt: 'Answer', schema: z.object({ answer: z.string() }), maxTokens: 80, client
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(output.data, { answer: 'corrected' });
+  assert.deepEqual(output.usage, { inputTokens: 3, outputTokens: 4, totalTokens: 7 });
+});
+
+test('invokeStructuredBedrock throws after one failed correction response', async () => {
+  const client = {
+    async send() {
+      return { output: { message: { content: [{ text: 'not valid json' }] } } };
+    }
+  };
+
+  await assert.rejects(
+    () => invokeStructuredBedrock({
+      systemPrompt: 'Return JSON', userPrompt: 'Answer', schema: z.object({ answer: z.string() }), maxTokens: 80, client
+    }),
+    InvalidAiOutputError
+  );
 });

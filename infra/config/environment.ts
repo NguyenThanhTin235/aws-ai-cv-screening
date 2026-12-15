@@ -40,17 +40,23 @@ export interface EnvironmentConfig {
   presignedUrlTtlSeconds: number;
   notificationSenderEmail?: string;
   opsAlertEmail: string;
-  googleClientId?: string;
-  googleClientSecret?: string;
+  cognitoDomainPrefix: string;
+  oauthCallbackUrls: string[];
+  oauthLogoutUrls: string[];
 }
 
 export function getEnvironmentConfig(): EnvironmentConfig {
   const stage = process.env.STAGE || 'dev';
   const isProd = stage === 'prod';
+  const projectName = 'cv-portal';
+  const accountId = process.env.CDK_DEFAULT_ACCOUNT || process.env.AWS_ACCOUNT_ID || '145443242997';
+  const defaultOrigins = isProd
+    ? ['https://cloudjob.site', 'https://main.d20bcjcz3jcxrj.amplifyapp.com']
+    : ['http://localhost:5173', 'https://cloudjob.site', 'https://main.d20bcjcz3jcxrj.amplifyapp.com'];
 
   return {
     stage,
-    projectName: 'cv-portal',
+    projectName,
     region: process.env.AWS_REGION || 'us-east-1',
     enableWaf: process.env.ENABLE_WAF === 'true' || isProd,
     removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
@@ -61,8 +67,13 @@ export function getEnvironmentConfig(): EnvironmentConfig {
     presignedUrlTtlSeconds: 300, // 5 minutes
     notificationSenderEmail: process.env.SES_SENDER_EMAIL || 'tinthanhn81@gmail.com',
     opsAlertEmail: process.env.OPS_ALERT_EMAIL || 'tinthanhn81@gmail.com',
-    googleClientId: process.env.GOOGLE_CLIENT_ID || '1038087279902-husm5cmfn4nbk3prnrg63b0loqlv0vfb.apps.googleusercontent.com',
-    googleClientSecret: process.env.GOOGLE_CLIENT_SECRET
+    cognitoDomainPrefix: process.env.COGNITO_DOMAIN_PREFIX || `${projectName}-${stage}-auth-${accountId}`,
+    oauthCallbackUrls: process.env.OAUTH_CALLBACK_URLS
+      ? process.env.OAUTH_CALLBACK_URLS.split(',').map((u) => u.trim()).filter(Boolean)
+      : defaultOrigins.map((origin) => `${origin}/auth/callback`),
+    oauthLogoutUrls: process.env.OAUTH_LOGOUT_URLS
+      ? process.env.OAUTH_LOGOUT_URLS.split(',').map((u) => u.trim()).filter(Boolean)
+      : defaultOrigins.map((origin) => `${origin}/login`)
   };
 }
 

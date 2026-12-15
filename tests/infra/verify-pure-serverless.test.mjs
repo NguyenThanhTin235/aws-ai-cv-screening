@@ -111,3 +111,41 @@ test('AI pipeline state machine uses exponential backoff retry', () => {
     'Expected Retry with IntervalSeconds 2, MaxAttempts 3, and BackoffRate 2'
   );
 });
+
+test('no synthesized Lambda function enables ALLOW_MOCK_AUTH', () => {
+  const lambdas = resources.filter((resource) => resource.Type === 'AWS::Lambda::Function');
+  const violations = lambdas.filter((fn) =>
+    fn.Properties?.Environment?.Variables?.ALLOW_MOCK_AUTH === 'true'
+  );
+  assert.deepEqual(violations, [], 'Found a synthesized Lambda with ALLOW_MOCK_AUTH=true');
+});
+
+test('compute Lambda log groups are retained for 14 days from the observability stack', () => {
+  const expectedLogGroups = [
+    'health-check', 'jobs', 'companies', 'applications', 'users', 'ai-review',
+    'dsr-anonymize', 'privacy', 'admin', 'accounts-rbac', 'monitoring', 'notification-dispatcher',
+    'notifications-api'
+  ].map((name) => `/aws/lambda/cv-portal-dev-${name}`);
+  const cvAssistantLogGroup = resources.find((resource) =>
+    resource.file.includes('compute-and-api') &&
+    resource.Type === 'AWS::Logs::LogGroup' &&
+    resource.logicalId.startsWith('CvAssistantLogGroup')
+  );
+  assert.ok(cvAssistantLogGroup, 'Expected the existing CV assistant log group to remain managed');
+  assert.equal(cvAssistantLogGroup.Properties?.RetentionInDays, 14);
+
+  const retentionResources = resources.filter((resource) =>
+    resource.file.includes('observability') && resource.Type === 'Custom::LogRetention'
+  );
+  const computeRetention = retentionResources.filter((resource) =>
+    expectedLogGroups.includes(flattenStrings(resource.Properties?.LogGroupName))
+  );
+  const actualLogGroups = computeRetention.map((resource) => flattenStrings(resource.Properties?.LogGroupName)).sort();
+  assert.deepEqual(actualLogGroups, [...expectedLogGroups].sort(), 'Expected retention for every compute Lambda log group');
+  const violations = computeRetention.filter((resource) => resource.Properties?.RetentionInDays !== 14);
+  assert.deepEqual(
+    violations.map((resource) => ({ logicalId: resource.logicalId, retention: resource.Properties?.RetentionInDays })),
+    [],
+    'Every compute Lambda log group must have 14-day retention'
+  );
+});
