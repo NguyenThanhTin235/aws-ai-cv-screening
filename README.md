@@ -2,7 +2,7 @@
 
 Workshop AWS (cá nhân, 2 tháng): nền tảng tuyển dụng serverless, tự động trích xuất nội dung CV (Amazon Textract) và chấm điểm mức độ phù hợp với JD (Amazon Bedrock).
 
-> Trạng thái: **Đang phát triển** — nền tảng serverless đã có backend, frontend và AWS CDK; các mốc nghiệm thu live gần nhất được ghi trong báo cáo Phase 3 (27/11/2026) và Phase 4 (02/12/2026).
+> Trạng thái: **M5 Feature Freeze (15/12/2026)** — local regression và CDK dev deployment đã hoàn tất; live authenticated E2E và demo Website ba lượt được chủ dự án miễn thực hiện. Xem [báo cáo bằng chứng Phase 5](docs/workshop/phase5-evidence-report.md) và [báo cáo chi phí thực tế/dự toán](docs/cost/actual-vs-estimated-cost-report.md). Tag `v1.0.0` chờ xác nhận của người dùng.
 
 ## Cấu trúc thư mục
 

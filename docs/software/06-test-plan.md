@@ -2,7 +2,7 @@
 ## Căn cứ Kiến trúc Chính thức v12.0 (Pure Serverless / Zero-VPC / Zero-Cost Network)
 
 > **Mã tài liệu:** `DOC-TEST-01` · **Phiên bản:** `2.0`
-> **Ngày cập nhật:** 08/12/2026 · **Khu vực áp dụng:** `us-east-1`
+> **Ngày cập nhật:** 15/12/2026 · **Khu vực áp dụng:** `us-east-1`
 > **Framework kiểm thử:** Vitest / Jest (Unit & Integration), Playwright / Cypress (E2E Frontend), Artillery / k6 (Load Test)
 > **Tài liệu đối chiếu:** [01-requirements.md](01-requirements.md), [03-database-design.md](03-database-design.md), [04-api-spec.md](04-api-spec.md), [05-sequence-diagrams.md](05-sequence-diagrams.md), [08-ai-prompt-specification.md](08-ai-prompt-specification.md), [samples/README.md](../../samples/README.md)
 
@@ -26,24 +26,48 @@ Bảng này ánh xạ các nhóm Use Case trong `02-use-cases.md` tới test sui
 | Candidate (`CDD01..11`) | `backend/functions/api/users/index.test.js`, `jobs/index.test.js`, `applications/index.test.js`, `privacy/phase4.test.js`, `pipeline/pipeline.test.js`, `shared/ai/ai.test.js`, `tests/e2e/workflow-integration.test.mjs`, `tests/security/security-defense.test.mjs` | Có unit/integration journeys cho xác thực, hồ sơ, nộp/rút đơn, privacy, AI và workflow; chưa có E2E UI trực tiếp bao phủ toàn bộ 11 Use Case. |
 | Recruiter (`RCT01..12`) | `backend/functions/api/jobs/index.test.js`, `applications/index.test.js`, `ai-review/index.test.js`, `cv-assistant/cv-assistant.test.js`, `pipeline/pipeline.test.js`, `shared/ai/ai.test.js`, `ws/ws.test.js`, `tests/e2e/workflow-integration.test.mjs` | Có kiểm thử API, rescore, AI, luồng ứng tuyển và WebSocket; side-by-side UI, toàn bộ Company Profile và SES live cần xác nhận riêng. |
 | Administrator (`AD01..05`) | `backend/functions/api/privacy/phase4.test.js`, `tests/security/security-defense.test.mjs`, `tests/infra/verify-pure-serverless.test.mjs`; nghiệm thu live trước đó được ghi tại `docs/workshop/phase4-evidence-report.md` | Có kiểm thử privacy/security và bằng chứng admin live của Phase 4; hiện không có test file riêng cho toàn bộ Admin API, nên chưa xem `AD01..05` là phủ kín trong lần regression này. |
-| System (`SYS01..04`) | `backend/functions/pipeline/pipeline.test.js`, `backend/shared/ai/ai.test.js`, `tests/infra/verify-pure-serverless.test.mjs`, `tests/infra/verify-waf.test.mjs`, `tests/security/security-defense.test.mjs`, `tests/load/concurrent-50-cv.mjs` | Có pipeline, cấu hình infra, security và mô phỏng local; AWS live, GuardDuty/Textract/Bedrock production calls và tải k6 chưa chạy ở Stage 5. |
+| System (`SYS01..04`) | `backend/functions/pipeline/pipeline.test.js`, `backend/shared/ai/ai.test.js`, `tests/infra/verify-pure-serverless.test.mjs`, `tests/infra/verify-waf.test.mjs`, `tests/security/security-defense.test.mjs`, `tests/load/concurrent-50-cv.mjs` | Pipeline, infra, security và mô phỏng local đã kiểm thử. CDK dev đã deploy; live authenticated E2E/demo Website được owner miễn thực hiện, k6 live là ngoại lệ FinOps. |
 
-### Kết quả hồi quy Stage 5 — chạy ngày 08/12/2026
+### Kết quả hồi quy Stage 5 — chạy ngày 15/12/2026
 
-| Bộ kiểm thử | Kết quả gần nhất đã ghi nhận | Phạm vi |
+| Bộ kiểm thử | Kết quả xác minh | Phạm vi và giới hạn |
 |---|---:|---|
-| Backend unit/service (`npm test --prefix backend`) | 71/71 PASS; exit 0 | Fresh TypeScript build và `node --test` trên backend. |
-| Frontend production build (`npm run build --prefix frontend`) | PASS; 1.68 giây; 98 modules | TypeScript và Vite build; cảnh báo bundle JS 719.18 kB vượt ngưỡng 500 kB; không phải UI E2E. |
-| Infra Pure Serverless (`verify-pure-serverless.test.mjs`) | 7/7 PASS; exit 0 | CDK synth / assertions cục bộ, không deploy. |
-| WAF synth (`verify-waf.test.mjs`) | 2/2 PASS ở Stage 3 | CDK synth với `ENABLE_WAF=true`, không deploy. Stage 4–5 không thay đổi `infra/`; lần gọi test bổ sung Stage 5 không chạy assertions do output synth tạm đã được dọn. |
+| Backend unit/service (`npm test --prefix backend`) | 135/135 PASS; exit 0 | TypeScript build và `node --test`; local only. |
+| Frontend production build (`npm run build --prefix frontend`) | PASS; 734 modules | TypeScript và Vite; có cảnh báo chunk chính 516.14 kB vượt ngưỡng 500 kB; không phải UI E2E. Dev server bind `127.0.0.1`. |
+| Infra Pure Serverless (`verify-pure-serverless.test.mjs`) | 9/9 PASS; exit 0 | Synth assertions; compute/API stack có 487 resources. Năm stack đã deploy lên AWS dev. |
+| WAF synth (`verify-waf.test.mjs`) | 2/2 PASS | `ENABLE_WAF=true`, synth-only; WAF không deploy. |
 | Workflow integration (`workflow-integration.test.mjs`) | 5/5 PASS; exit 0 | In-memory workflow journeys. |
-| Security defense (`security-defense.test.mjs`) | 27/27 PASS; exit 0 | Kiểm thử phòng thủ cục bộ. |
-| Concurrency (`concurrent-50-cv.mjs`) | 50/50 PASS; 0 lỗi/rơi; 50/50 push; p95 100.92 ms; total 102.77 ms | Fresh mô phỏng in-memory cục bộ, không đại diện latency AWS. |
-| Live AWS E2E (`run-live-e2e.ps1`) | Chưa chạy | Cần chạy tường minh với tài khoản AWS và kiểm soát chi phí. |
-| k6 live (`concurrent-50-cv.k6.js`) | Chưa chạy; k6 chưa được cài đặt | Không có kết quả tải thực tế trên AWS. |
-| Website demo 3 lượt liên tiếp | Chưa thực hiện trong lần kiểm chứng này | Cần người vận hành xác nhận thủ công. |
+| Security defense (`security-defense.test.mjs`) | 27/27 PASS; exit 0 | Local security tests; không thay thế external penetration test. |
+| Concurrency (`concurrent-50-cv.mjs`) | 50/50 PASS; 0 lỗi/rơi; 50/50 push; p95 676.38 ms; total 685.13 ms | In-memory simulation; không đại diện AWS latency. |
+| Live API smoke | PASS | Public health HTTP 200 `UP`; jobs endpoint trả 38 job `OPEN`; không xác thực role. |
+| Authenticated live AWS E2E (`run-live-e2e.ps1`) | Owner waiver; không chạy | Bỏ qua theo quyết định chủ dự án 15/12/2026; không chấm live CV. |
+| Live k6 (`concurrent-50-cv.k6.js`) | Ngoại lệ FinOps; không chạy | 50 CV chỉ mô phỏng local để tránh phát sinh Bedrock/Textract cost. |
+| Website demo 3 lượt | Owner waiver; không chạy | Không có ảnh chụp hoặc bằng chứng UI live cho Phase 5. |
 
-Các suite local ở trên được chạy lại trong Stage 5 ngày 08/12/2026, trừ WAF synth: kết quả 2/2 đến từ Stage 3 khi `ENABLE_WAF=true`. Không có thay đổi `infra/` trong Stage 4–5; lần gọi test WAF bổ sung không chạy assertions vì output synth tạm đã được dọn. Live AWS E2E, k6 và Website demo 3 lượt vẫn chưa chạy.
+### Code Coverage — line coverage
+
+| Nhóm lõi | Module | Line coverage | Mục tiêu |
+|---|---|---:|---:|
+| PII Redaction | `pii-redactor.js` | 91.67% | >=85% |
+| Rubric Scoring | `bedrock-client.js` | 97.27% | >=85% |
+| Rubric Scoring | `evaluation-schema.js` | 100.00% | >=85% |
+| Rubric Scoring | `prompts.js` | 86.54% | >=85% |
+| Idempotency | `pipeline/resolve/index.js` | 93.23% | >=85% |
+| Idempotency | `pipeline/persist/index.js` | 85.19% | >=85% |
+
+Ngưỡng được áp dụng là line coverage; branch/function coverage thấp hơn ở một số module và không được trình bày như đạt 85%.
+
+### Static Security Scan
+
+- Pattern scan trên file tracked: không phát hiện hard-coded credential; `.env.local` nằm trong gitignore và không được đọc/hiển thị giá trị.
+- `npm audit --omit=dev`: backend có High advisory cho `zod <4.6.6`; frontend có 1 High và 1 Moderate advisory liên quan `react-router`; infra có 2 Moderate advisory `minimatch` gián tiếp qua `aws-cdk-lib`.
+- Không chạy `npm audit fix --force`; các nâng cấp có breaking change/rủi ro hồi quy được chấp nhận cho v1.0.0 và theo dõi cho v1.1.0.
+
+### Ngoại lệ và waiver
+
+- FinOps: không chạy k6 50-CV lên AWS; `tests/load/concurrent-50-cv.mjs` đã đạt 50/50 ở local in-memory.
+- FinOps: không chuyển S3 sang Standard-IA sau 30 ngày; giữ Standard -> xóa sau 90 ngày do PDF CV <128 KB.
+- Chủ dự án miễn thực hiện authenticated live E2E và demo Website ba lượt ngày 15/12/2026. Các luồng live Textract/Bedrock, cache rescore và UI SLA chưa được kiểm chứng trong Phase 5; waiver không phải kết quả PASS live.
 
 ---
 
@@ -154,16 +178,15 @@ Các điểm nêu trên là dải kỳ vọng cho mục tiêu kiểm thử, khô
 
 ## 5. Tiêu Chuẩn Nghiệm Thu & Đóng Băng Tính Năng (Definition of Done)
 
-Trạng thái tại ngày cập nhật 08/12/2026; chỉ hoàn tất Feature Freeze `v1.0.0` sau khi xử lý các mục còn mở:
+Trạng thái ngày 15/12/2026. Các mục được miễn thực hiện được ghi rõ, không thay thế bằng kết quả PASS giả định.
 
-- [ ] Chứng minh 100% test case P0/P1 trong toàn bộ ma trận PASS; các suite local đã chạy không thay thế phần E2E UI/live còn thiếu.
-- [ ] Đo code coverage cho PII, Rubric Scoring và Idempotency; ngưỡng yêu cầu từ 85% trở lên chưa có báo cáo coverage mới.
-- [x] Mô phỏng local 50 workflow đồng thời đạt 50/50, không lỗi/rơi và có 50 WebSocket push; kết quả này không đại diện tải AWS.
-- [ ] Chạy `k6`/live load trên AWS hoặc ghi rõ ngoại lệ được chủ dự án chấp thuận; hiện chưa chạy.
-- [ ] Hoàn tất ba lượt demo trực tiếp liên tiếp trên Website; chưa có bằng chứng cho Stage 5.
-- [ ] Rà soát findings Critical/High bằng công cụ quét phù hợp và xác nhận IAM; security regression local 27/27 không thay thế scan toàn hệ thống.
-- [ ] Chạy lại `tests/e2e/run-live-e2e.ps1` nếu được cấp phép, sau khi xác nhận chi phí và tài khoản mục tiêu.
-- [ ] Người dùng xác nhận trước khi tạo commit/release tag `v1.0.0`; tag chưa được tạo.
+- [x] Local regression Stage 5: backend 135/135, frontend build PASS, infra 9/9, workflow 5/5, security 27/27, concurrency 50/50.
+- [x] Line coverage >=85% cho PII Redaction, Rubric Scoring và Idempotency; chi tiết ở bảng trên.
+- [x] Deploy 5 stack AWS dev; xác nhận 25/25 application Lambda log groups retention 14 ngày, zero VPC attachment và zero NAT Gateway.
+- [x] Ghi nhận FinOps exception cho k6 live và S3 Standard-IA transition.
+- [x] Chủ dự án miễn authenticated live E2E và Website demo ba lượt ngày 15/12/2026; không khẳng định các hạng mục đó đã được kiểm thử live.
+- [x] Static scan và `npm audit` findings được ghi nhận; các dependency advisory High/Moderate được theo dõi cho v1.1.0.
+- [ ] Annotated tag `v1.0.0` chỉ tạo sau xác nhận rõ ràng của người dùng.
 
-Feature Freeze chưa được đánh dấu hoàn tất khi các mục thủ công/chưa xác minh ở trên còn mở.
+M5 Feature Freeze được ghi nhận theo phạm vi và các waiver đã nêu; đây không phải nghiệm thu live scoring hay UI.
 

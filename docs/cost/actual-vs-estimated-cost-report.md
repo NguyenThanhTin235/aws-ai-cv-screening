@@ -1,18 +1,18 @@
 # Báo cáo đối chiếu chi phí thực tế và dự toán
 
-- **Ngày kiểm tra:** 08/12/2026
+- **Ngày kiểm tra:** 15/12/2026
 - **AWS account:** `145443242997`
 - **Region kiểm tra tài nguyên:** `us-east-1`
-- **Phạm vi:** kiểm tra chỉ đọc; không triển khai, sửa đổi hoặc xóa tài nguyên AWS.
+- **Phạm vi:** hậu kiểm chỉ đọc sau CDK deploy ngày 15/12/2026; Cost Explorer MTD là account-wide và chưa phân bổ được riêng cho workload `cv-portal`.
 - **Nguồn dự toán:** [cost-estimation.md](cost-estimation.md), lập theo AWS Pricing Calculator ngày 30/10/2026.
 
 ## Tóm tắt điều hành
 
-1. Cost Explorer trả về tổng cộng tự cộng từ các nhóm dịch vụ xấp xỉ **$0.00** cho tháng 11/2026 (không làm tròn: `-$0.000001446`). Kỳ tháng 11 được đánh dấu `Estimated=false`.
-2. Kỳ 01–08/12/2026 có tổng nhóm dịch vụ xấp xỉ **$0.00** (không làm tròn: `-$0.0000011953`) và được đánh dấu `Estimated=true`; đây là dữ liệu tháng chưa hoàn tất, không phải số chốt.
-3. AWS Budgets trả về `ActualSpend=$0.00` và `ForecastedSpend=$43.183` cho cả ba budget được liệt kê. Theo xác nhận của người dùng, `Car-Service` $40/tháng thuộc một dự án khác; chỉ `cv-portal-monthly-budget` $10/tháng gắn với dự án `cv-portal`. Do các budget dùng chung AWS account và không có `CostFilters`, forecast giống nhau là mức dự báo cấp account, không phải dự báo riêng của `cv-portal` và không chứng minh budget $10 của dự án bị vượt. Forecast cũng không phải chi phí thực tế đã phát sinh.
-4. Không có NAT Gateway, VPC không mặc định hoặc WAF Web ACL nào trong `us-east-1`. Chỉ thấy default VPC; 26 Lambda thuộc `cv-portal-dev-` đều không gắn VPC.
-5. Chưa thể kết luận chi phí riêng của ứng dụng khớp dự toán: Cost Explorer đang được đối chiếu ở cấp account, có khoản Data Transfer âm bù các khoản dương, và kết quả không chứng minh được phân bổ theo tag ứng dụng.
+1. Cost Explorer MTD `2026-12-01..2026-12-16` (`End` độc quyền) được đánh dấu `Estimated=true`. Tổng tự cộng từ nhóm service là `-$0.0000024585` (làm tròn `$0.00`); đây là dữ liệu account-wide trong tháng chưa hoàn tất, không phải hóa đơn chốt.
+2. Các service có amount khác 0 chủ yếu gồm AWS Data Transfer `-$0.0196008297`, ECR `$0.0169159989`, EC2 - Other `$0.0026777663`, RDS `$0.0000069615`, cùng một số khoản âm rất nhỏ. Data Transfer âm bù các khoản dương; nguyên nhân không được xác định.
+3. `aws ce list-cost-allocation-tags --status Active` trả về **0** tag active. Không thể phân bổ MTD riêng cho `cv-portal`.
+4. Hậu kiểm sau deploy: 31 Lambda `cv-portal-dev-` (bao gồm custom-resource handlers), 0 hàm gắn VPC, 0 NAT Gateway. Có 25 application Lambda log groups retention 14 ngày; 8 log group phụ là CDK custom-resource handlers.
+5. Cost Explorer account-wide gần `$0.00` không chứng minh Workshop đạt mục tiêu `<$2.00/tháng`; cũng không so sánh trực tiếp được với kịch bản AWS Pricing Calculator khi tải và Bedrock assumptions khác nhau.
 
 ## Đối chiếu Cost Explorer với dự toán
 
@@ -20,16 +20,16 @@ Các khoảng ngày dưới đây dùng ngày kết thúc `End` độc quyền t
 
 | Kỳ / kịch bản | Cost Explorer, nhóm theo dịch vụ | Dự toán hiện có | Diễn giải |
 |---|---:|---:|---|
-| Tháng 11/2026, `Estimated=false` | Tổng tự cộng các nhóm: `-$0.000001446` (làm tròn $0.00) | Demo 100 CV/tháng: $18.63/tháng | Số liệu account-wide, không được phân bổ chắc chắn cho riêng ứng dụng. |
-| 01–08/12/2026, `Estimated=true` | Tổng tự cộng các nhóm: `-$0.0000011953` (làm tròn $0.00) | Production SMB 2.000 CV/tháng: $28.08/tháng | Tháng chưa hoàn tất; không so sánh như hóa đơn cuối kỳ. |
-| Mục tiêu Workshop trong kế hoạch Phase 5 | Chưa xác nhận được chi phí riêng của workload Workshop | Dưới $2.00/tháng | Đây là mục tiêu khác với kịch bản Demo 100 CV/tháng $18.63; cần thống nhất workload và giả định trước khi nghiệm thu. |
+| MTD 01–16/12/2026, `Estimated=true` | Tổng tự cộng các nhóm service: `-$0.0000024585` (làm tròn `$0.00`), account-wide | Workshop target: `<$2.00/tháng` | Không có active cost allocation tags; amount có Data Transfer âm và không thể quy riêng cho `cv-portal`. |
+| AWS Pricing Calculator Demo, 100 CV/tháng | Không phải hóa đơn thực tế | `$18.63/tháng` | Bedrock assumptions và mức tải khác với Workshop target; không dùng Cost Explorer account-wide hiện tại để chứng minh mục tiêu `<$2.00`. |
+| AWS Pricing Calculator Production SMB, 2.000 CV/tháng | Không phải hóa đơn thực tế | `$28.08/tháng` | Kịch bản production riêng; phần Bedrock trong dự toán là `$11.70/tháng`. |
 
-Dự toán Demo $18.63/tháng và Production SMB $28.08/tháng là số trong AWS Pricing Calculator, không phải hóa đơn. Tài liệu dự toán giả định lần lượt 100 và 2.000 CV/tháng, trong đó phần Bedrock được tính $11.70/tháng cho cả hai kịch bản. Vì vậy, số liệu account-wide gần $0 không chứng minh ứng dụng đạt mục tiêu dưới $2/tháng hoặc có tải tương đương với các kịch bản trên.
+Mục tiêu Workshop `<$2.00/tháng`, Demo `$18.63/tháng` (100 CV/tháng) và Production SMB `$28.08/tháng` (2.000 CV/tháng) là ba kịch bản khác nhau. Hai mức Demo/Production là số AWS Pricing Calculator, không phải hóa đơn; dự toán tính Bedrock `$11.70/tháng` cho mỗi kịch bản. Workshop dùng ít CV hơn và chủ động không chạy 50 CV qua Bedrock/Textract; Free Tier, thời gian đo và workload cũng khác. MTD account-wide `Estimated=true`, không có tag active, nên không xác nhận được target riêng của Workshop.
 
 ### Dịch vụ có số tiền khác 0 được trả về
 
-- **Tháng 11:** Amazon ECR `$0.0324734151`; EC2 - Other `$0.0021560009`; AWS Data Transfer `-$0.0346382177`. Tổng nhóm dịch vụ là `-$0.000001446`.
-- **Tháng 12 MTD:** EC2 - Other `$0.0001997445`; AWS Data Transfer `-$0.000203094`. Tổng nhóm dịch vụ là `-$0.0000011953`.
+- **Tháng 12 MTD (`Estimated=true`):** AWS Data Transfer `-$0.0196008297`; ECR `$0.0169159989`; EC2 - Other `$0.0026777663`; RDS `$0.0000069615`; KMS `-$0.000001288`; Secrets Manager `-$0.0000010336`; Amplify `-$0.0000000331`; S3 `-$0.0000000008`. Tổng tự cộng các nhóm là `-$0.0000024585`.
+- Amount âm của Data Transfer chiếm phần lớn tổng ròng âm. Bằng chứng hiện có không xác định nguyên nhân khoản âm; không gán khoản này cho refund, credit hay điều chỉnh cụ thể.
 
 Cost Explorer trả về Data Transfer âm. Bằng chứng đã thu thập không xác định nguyên nhân của khoản âm, nên báo cáo không gán khoản này cho credit, refund hay điều chỉnh cụ thể. Các khoản khác nhỏ hơn `$0.0001` không liệt kê ở trên.
 
@@ -53,9 +53,9 @@ Các trạng thái budget/notification được trả về là `HEALTHY`/`OK`. B
 
 - NAT Gateway tại `us-east-1`: **0**.
 - VPC: chỉ có default VPC `vpc-06df35c7b45251ab2`; không thấy VPC ứng dụng riêng.
-- Lambda `cv-portal-dev-`: **26 hàm**, không hàm nào gắn VPC; bộ nhớ 128–512 MB, timeout 10–900 giây (các timeout dài thuộc một số custom-resource handlers).
-- WAF Web ACL: không có ACL `REGIONAL` hoặc `CLOUDFRONT` được trả về tại lần kiểm tra.
-- Mã cấu hình mặc định stage `dev`; WAF chỉ bật khi `ENABLE_WAF=true` hoặc stage là `prod` ([environment.ts](../../infra/config/environment.ts#L47-L56)). Kết quả AWS trực tiếp phù hợp với môi trường dev hiện không có ACL.
+- Lambda `cv-portal-dev-`: **31 hàm** (bao gồm CDK custom-resource handlers), **0** hàm có VPC/Subnet configuration.
+- NAT Gateway `us-east-1`: **0**. WAF không được deploy trong lần cập nhật này; WAF synth-only `ENABLE_WAF=true` đạt 2/2 nhưng cấu hình dev mặc định tắt WAF.
+- Mã cấu hình stage `dev`; WAF chỉ bật khi `ENABLE_WAF=true` hoặc stage là `prod` ([environment.ts](../../infra/config/environment.ts#L47-L56)).
 
 ### Vòng đời lưu trữ và log
 
@@ -67,13 +67,13 @@ Bucket `cv-portal-dev-quarantine-145443242997` có các rule đã bật:
 
 DynamoDB table `cv-portal-dev-main-table` có TTL **ENABLED** trên thuộc tính `expire_at`.
 
-Có 25 CloudWatch log groups mang tiền tố `/aws/lambda/cv-portal-dev-`:
+### Ngoại lệ S3 Standard-IA
 
-- 11 nhóm có retention 14 ngày.
-- 2 nhóm có retention 1 ngày.
-- 12 nhóm không có `retentionInDays`; log có thể được lưu vô thời hạn cho đến khi chính sách được cấu hình.
+Giữ lifecycle hiện tại: S3 Standard rồi xóa object trong `verified/` sau 90 ngày; không chuyển sang Standard-IA sau 30 ngày. Lý do FinOps được chủ dự án chốt: CV PDF dưới 128 KB, nhỏ hơn kích thước tối thiểu tính phí của Standard-IA, nên transition không mang lại lợi ích chi phí cho workload này. Quarantine/error tiếp tục hết hạn sau 1 ngày.
 
-Các nhóm không có retention gồm `ai-review`, `applications`, `health-check`, `jobs`, `notification-dispatcher`, `notifications-api`, `post-confirmation`, `users` và một số custom-resource handlers. Đây là cơ hội giảm tích lũy dung lượng log; không thay đổi cấu hình trong lần audit này.
+Sau deploy có **25/25 application Lambda log groups** đã xác nhận retention 14 ngày: 24 log groups nằm dưới prefix `/aws/lambda/cv-portal-dev-` và một log group custom name của `cv-assistant` (`cv-portal-dev-compute-and-api-CvAssistantLogGroup32E8A4C9-tBUAS7sdPSmd`).
+
+Ngoài ra có 8 log group prefixed thuộc CDK custom-resource handlers, không phải Lambda ứng dụng: 4 log group `LogRetention` được CDK giữ 1 ngày; 4 log group của `CustomS3AutoDeleteObject`/`BucketNotificationsHandler` không cấu hình `retentionInDays`. Đây là các handler hạ tầng phụ, được ghi nhận riêng; không tính vào 25 application log groups.
 
 ## Kiểm soát chi phí ở cấp mã nguồn
 
@@ -88,17 +88,17 @@ Các mục dưới đây là bằng chứng từ code, không phải số đo bi
 
 1. **Theo dõi forecast đúng phạm vi:** forecast `$43.183` hiện là mức dùng chung account, không phải chi phí riêng của `cv-portal`; dùng cost allocation tags hoặc scope phù hợp để theo dõi riêng trước khi kết luận về ngân sách dự án.
 2. **Đối chiếu budget với tài liệu:** tài liệu dự toán mô tả budget Demo $10 và Production $35. Người dùng xác nhận budget `Car-Service` $40 thuộc dự án khác; chỉ `cv-portal-monthly-budget` $10 là của `cv-portal`. Không quy budget $45 cho dự án này khi chưa xác minh; đối chiếu cấu hình và thông báo trong Billing Console.
-3. **Hoàn thiện retention:** cấu hình retention phù hợp cho 12 log groups chưa có thời hạn; đánh giá rủi ro lưu trữ và yêu cầu điều tra trước khi chọn số ngày.
+3. **Log retention:** 25/25 application Lambda log groups đã đặt retention 14 ngày; 8 log group CDK custom-resource handlers được liệt kê riêng ở trên.
 4. **Tách chi phí theo ứng dụng:** kiểm tra và bật cost allocation tags phù hợp (ví dụ project/stage), sau đó dùng báo cáo theo tag để so sánh workload `cv-portal-dev` với dự toán. Hiện số liệu account-wide và khoản Data Transfer âm khiến việc đối chiếu riêng ứng dụng chưa đáng tin cậy.
 5. **Hợp nhất mục tiêu Workshop:** giải thích rõ vì sao Phase 5 đặt mục tiêu dưới $2/tháng trong khi Calculator Demo 100 CV/tháng là $18.63/tháng; nêu rõ giả định về CV, Bedrock, Free Tier và khoảng thời gian đo trước khi chốt kết quả.
 6. **Theo dõi unit cost:** sau khi có cost allocation và dữ liệu số CV đã xử lý, tính chi phí trên mỗi CV từ usage thực tế; không suy ra unit cost từ kỳ billing hiện tại gần $0.
 
 ## Phương pháp và giới hạn
 
-- Đọc chỉ `Cost Explorer`, `AWS Budgets`, `S3 lifecycle`, `DynamoDB TTL`, `Lambda`, `CloudWatch Logs`, `EC2 VPC/NAT` và `WAFv2` tại AWS account/region nêu đầu báo cáo.
-- Tháng 11 là kỳ hoàn tất theo cờ `Estimated=false`; tháng 12 là kỳ MTD chưa hoàn tất theo cờ `Estimated=true`.
-- Cost Explorer được nhóm theo dịch vụ, không phải theo tag ứng dụng. Số gần $0 là tổng tự cộng từ các nhóm dịch vụ; số liệu có khoản âm nên không dùng để khẳng định tổng chi phí riêng của ứng dụng.
-- Không triển khai, sửa đổi, xóa tài nguyên hoặc thay đổi budget trong quá trình kiểm tra.
+- Hậu kiểm read-only sau CDK deploy: `Cost Explorer`, cost allocation tags, S3 lifecycle, DynamoDB TTL, Lambda/VPC, CloudWatch Logs, EC2 NAT và WAFv2 tại account/region nêu đầu báo cáo. Việc deploy được ghi riêng trong [phase5-evidence-report.md](../workshop/phase5-evidence-report.md).
+- Cost Explorer MTD `2026-12-01..2026-12-16` là `Estimated=true`; ngày End độc quyền.
+- Cost Explorer được nhóm theo service, không theo tag ứng dụng; hiện 0 Cost Allocation Tags Active. Tổng nhóm dịch vụ có khoản âm và không khẳng định được chi phí riêng của ứng dụng.
+- Không có thay đổi budget trong quá trình hậu kiểm.
 
 ## Nguồn nội bộ
 
