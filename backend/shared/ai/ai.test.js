@@ -7,8 +7,10 @@ import {
   padScore,
   computeMatchLevel
 } from '../../dist/shared/ai/evaluation-schema.js';
+import { CandidateJobMatchSchema } from '../../dist/shared/ai/cv-assistant-schema.js';
 import { buildUserPrompt, SYSTEM_PROMPT } from '../../dist/shared/ai/prompts.js';
 import { redactPii } from '../../dist/shared/ai/pii-redactor.js';
+import { validateAndSanitizeRecommendations } from '../../dist/shared/ai/grounding-validator.js';
 import { aggregateLines } from '../../dist/shared/ai/textract-utils.js';
 import {
   extractPureJson,
@@ -221,7 +223,7 @@ test('rediscoverTalent validates structured recommendations and rejects malforme
   assert.equal(result.result.recommendations[0].candidateId, 'candidate-1');
   assert.equal(result.usage.totalTokens, 12);
 
-  for (const [text, errorType] of [['not json', SyntaxError], ['{}', InvalidAiOutputError]]) {
+  for (const [text, errorType] of [['not json', InvalidAiOutputError], ['{}', InvalidAiOutputError]]) {
     await assert.rejects(
       () => rediscoverTalent({ userPrompt: 'match this role', client: { async send() { return { output: { message: { content: [{ text }] } } }; } } }),
       errorType
@@ -280,4 +282,91 @@ test('invokeStructuredBedrock throws after one failed correction response', asyn
     }),
     InvalidAiOutputError
   );
+});
+
+function makeValidCandidateMatch(overrides = {}) {
+  return {
+    matchingScore: 84,
+    matchBand: 'STRONG_MATCH',
+    scoreBreakdown: {
+      technicalSkills: { score: 34, maxScore: 40, weight: 40 },
+      workExperienceAndProjects: { score: 26, maxScore: 30, weight: 30 },
+      educationAndCertifications: { score: 12, maxScore: 15, weight: 15 },
+      softSkillsAndPresentation: { score: 12, maxScore: 15, weight: 15 }
+    },
+    matchedSkills: [],
+    missingOrUnstatedSkills: [],
+    relevantExperiences: [],
+    unmetRequirements: [],
+    strengthsToHighlight: ['Kinh nghiệm backend thực tế'],
+    improvementAreas: ['Bổ sung số liệu đo lường hiệu năng'],
+    overallExplanation: 'Ứng viên đáp ứng tốt các yêu cầu cốt lõi của vị trí.',
+    ...overrides
+  };
+}
+
+test('CandidateJobMatchSchema enforces matchBand threshold and mandatory gap score cap', () => {
+  assert.equal(CandidateJobMatchSchema.safeParse(makeValidCandidateMatch()).success, true);
+
+  const wrongBand = makeValidCandidateMatch({ matchBand: 'POTENTIAL_MATCH' });
+  assert.equal(CandidateJobMatchSchema.safeParse(wrongBand).success, false);
+
+  const highScoreWithMandatoryGap = makeValidCandidateMatch({
+    unmetRequirements: [
+      { requirementText: 'Chứng chỉ AWS Solutions Architect bắt buộc', isMandatory: true, reason: 'Chưa có trong CV' }
+    ]
+  });
+  assert.equal(CandidateJobMatchSchema.safeParse(highScoreWithMandatoryGap).success, false);
+});
+
+test('redactPii handles parenthesized phones, scheme-less GitHub URL, CCCD, DOB, and reversed VN name', () => {
+  const sample = `
+    Ứng viên: An Nguyễn
+    SĐT: (+84) 912-345-678
+    GitHub: github.com/nguyenvanan
+    CCCD: 079099001234
+    Ngày sinh: 15/05/1998
+  `;
+  const result = redactPii(sample, { candidateName: 'Nguyễn Văn An' });
+  assert.equal(result.text.includes('An Nguyễn'), false);
+  assert.equal(result.text.includes('912-345-678'), false);
+  assert.equal(result.text.includes('github.com/nguyenvanan'), false);
+  assert.equal(result.text.includes('079099001234'), false);
+  assert.equal(result.text.includes('15/05/1998'), false);
+  assert.equal(result.text.includes('[ID_REDACTED]'), true);
+  assert.equal(result.text.includes('[DOB_REDACTED]'), true);
+});
+
+test('grounding-validator uses word boundaries so JavaScript does not mask Java', () => {
+  const doc = {
+    schemaVersion: '1.0',
+    language: 'vi',
+    personalInfo: { fullName: '[CANDIDATE_NAME]', links: [] },
+    summary: { blockId: 'sum_01', content: 'Kỹ sư Frontend thành thạo JavaScript và React.' },
+    workExperience: [],
+    projects: [],
+    skills: [{ groupId: 'sk_01', category: 'Ngôn ngữ', items: ['JavaScript', 'TypeScript'] }],
+    education: [],
+    certifications: [],
+    achievements: []
+  };
+
+  const recs = validateAndSanitizeRecommendations(doc, [
+    {
+      recommendationId: 'rec_java',
+      section: 'SUMMARY',
+      targetBlockId: 'sum_01',
+      changeType: 'REWRITE',
+      priority: 'HIGH',
+      currentContent: 'Kỹ sư Frontend thành thạo JavaScript và React.',
+      proposedContent: 'Kỹ sư Fullstack thành thạo Java và JavaScript.',
+      rationale: 'Nêu bật kỹ năng lập trình backend.',
+      requiresCandidateConfirmation: false,
+      groundingEvidenceBlockIds: ['sum_01']
+    }
+  ]);
+
+  assert.equal(recs[0].changeType, 'CLARIFY_MISSING_FACT');
+  assert.equal(recs[0].requiresCandidateConfirmation, true);
+  assert.equal(String(recs[0].groundingWarning || '').includes('Java'), true);
 });

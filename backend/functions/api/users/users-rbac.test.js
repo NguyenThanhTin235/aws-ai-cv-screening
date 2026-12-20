@@ -61,7 +61,8 @@ test('POST /users/me/logout-all signs out Cognito username and increments token 
   assert.equal(cognitoCommands.length, 1);
   assert.equal(cognitoCommands[0].input.UserPoolId, 'pool-test');
   assert.equal(cognitoCommands[0].input.Username, 'cognito-login-name');
-  assert.equal(ddbCommands.length, 1);
-  assert.equal(ddbCommands[0].input.Key.PK, 'USER#user-sub-123');
-  assert.match(ddbCommands[0].input.UpdateExpression, /tokenVersion/);
+  const updateCommands = ddbCommands.filter((cmd) => cmd.constructor.name === 'UpdateCommand');
+  assert.equal(updateCommands.length, 1);
+  assert.equal(updateCommands[0].input.Key.PK, 'USER#user-sub-123');
+  assert.match(updateCommands[0].input.UpdateExpression, /tokenVersion/);
 });

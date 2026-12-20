@@ -4,7 +4,7 @@ import test from 'node:test';
 import { handleAdmin } from '../../backend/dist/functions/api/admin/index.js';
 import { handleAiReview } from '../../backend/dist/functions/api/ai-review/index.js';
 import { handleApplications } from '../../backend/dist/functions/api/applications/index.js';
-import { handler as handleJobs } from '../../backend/dist/functions/api/jobs/index.js';
+import { handleJobs } from '../../backend/dist/functions/api/jobs/index.js';
 import { handlePrivacy } from '../../backend/dist/functions/api/privacy/index.js';
 import { handleUsers } from '../../backend/dist/functions/api/users/index.js';
 import { InvalidPdfError, resolveAndLock } from '../../backend/dist/functions/pipeline/resolve/index.js';
@@ -74,23 +74,29 @@ test('deployed Lambda context rejects development x-mock-user-id authentication'
 });
 
 test('RBAC and tenant isolation reject unauthorized roles and cross-company access', async (t) => {
+  const emptyDdb = { async send() { return {}; } };
   await t.test('candidate cannot request recruiter CV access', async () => {
     const response = await handleApplications(
-      makeEvent({ method: 'POST', path: '/api/v1/applications/app_1/cv-access-url', pathParameters: { id: 'app_1' } })
+      makeEvent({ method: 'POST', path: '/api/v1/applications/app_1/cv-access-url', pathParameters: { id: 'app_1' } }),
+      { docClient: emptyDdb, tableName: 'security-test-table' }
     );
     assert.equal(response.statusCode, 403);
   });
 
   await t.test('candidate cannot add an application to the talent pool', async () => {
     const response = await handleAiReview(
-      makeEvent({ method: 'POST', path: '/api/v1/talent-pool', body: { applicationId: 'app_1' } })
+      makeEvent({ method: 'POST', path: '/api/v1/talent-pool', body: { applicationId: 'app_1' } }),
+      { docClient: emptyDdb, tableName: 'security-test-table' }
     );
     assert.equal(response.statusCode, 403);
   });
 
   for (const role of ['candidate', 'recruiter']) {
     await t.test(`${role} cannot access admin overview`, async () => {
-      const response = await handleAdmin(makeEvent({ path: '/api/v1/admin/overview', role }));
+      const response = await handleAdmin(
+        makeEvent({ path: '/api/v1/admin/overview', role }),
+        { docClient: emptyDdb, tableName: 'security-test-table' }
+      );
       assert.equal(response.statusCode, 403);
     });
   }
@@ -98,6 +104,9 @@ test('RBAC and tenant isolation reject unauthorized roles and cross-company acce
   const otherCompanyDb = {
     async send(command) {
       assert.equal(command.constructor.name, 'GetCommand');
+      if (command.input.Key.PK.startsWith('USER#') || command.input.Key.PK === 'RBAC#ROLE') {
+        return {};
+      }
       return {
         Item: {
           PK: 'APP#app_1', SK: 'METADATA', applicationId: 'app_1',
@@ -125,6 +134,7 @@ test('RBAC and tenant isolation reject unauthorized roles and cross-company acce
 });
 
 test('upload validation rejects spoofed types, invalid sizes, and tampered object paths', async (t) => {
+  const emptyDdb = { async send() { return {}; } };
   const invalidInputs = [
     ['DOCX file type', { jobId: 'job_001', fileName: 'resume.docx', fileType: 'DOCX', fileSize: 1024 }],
     ['EXE file type', { jobId: 'job_001', fileName: 'resume.exe', fileType: 'EXE', fileSize: 1024 }],
@@ -134,7 +144,8 @@ test('upload validation rejects spoofed types, invalid sizes, and tampered objec
   for (const [name, body] of invalidInputs) {
     await t.test(`rejects ${name}`, async () => {
       const response = await handleApplications(
-        makeEvent({ method: 'POST', path: '/api/v1/applications/upload-url', body })
+        makeEvent({ method: 'POST', path: '/api/v1/applications/upload-url', body }),
+        { docClient: emptyDdb, tableName: 'security-test-table' }
       );
       assert.equal(response.statusCode, 400);
     });
@@ -143,6 +154,9 @@ test('upload validation rejects spoofed types, invalid sizes, and tampered objec
   const jobDb = {
     async send(command) {
       assert.equal(command.constructor.name, 'GetCommand');
+      if (command.input.Key.PK.startsWith('USER#') || command.input.Key.PK === 'RBAC#ROLE') {
+        return {};
+      }
       return { Item: { companyId: 'comp_A', title: 'Engineer', status: 'OPEN' } };
     }
   };
@@ -228,5 +242,149 @@ test('AI prompt and PII protections isolate untrusted CV content', async (t) => 
       (error) => error instanceof InvalidAiOutputError && error.name === 'InvalidAiOutputError'
     );
     assert.equal(calls, 2);
+  });
+});
+
+test('Phase 0 security regressions: CV Vault IDOR, s3Key injection, active-auth revocation, and application state tampering', async (t) => {
+  await t.test('SEC-01: candidate A cannot delete candidate B CV vault item or children', async () => {
+    const deletedKeys = [];
+    const mockDdb = {
+      async send(command) {
+        if (command.constructor.name === 'GetCommand') {
+          return {};
+        }
+        if (command.constructor.name === 'DeleteCommand' || command.constructor.name === 'QueryCommand') {
+          deletedKeys.push(command.input);
+          return { Items: [] };
+        }
+        return {};
+      }
+    };
+    const res = await handleUsers(
+      makeEvent({
+        method: 'DELETE',
+        path: '/api/v1/users/me/cvs/cv_victim_123',
+        userId: 'cand_attacker',
+        role: 'candidate',
+        pathParameters: { cvId: 'cv_victim_123' }
+      }),
+      { docClient: mockDdb, tableName: 'security-test-table' }
+    );
+    assert.equal(res.statusCode, 404);
+    assert.equal(deletedKeys.length, 0);
+  });
+
+  await t.test('SEC-02: POST /users/me/cvs rejects arbitrary s3Key outside candidate quarantine prefix', async () => {
+    const mockDdb = { async send() { return {}; } };
+    for (const badKey of [
+      'submitted-snapshots/comp_B/job_1/app_1.pdf',
+      'cv-vault/victim_user/cv_1/v0001_original.pdf',
+      'quarantine/vault/cand_attacker/../victim/doc_1.pdf'
+    ]) {
+      const res = await handleUsers(
+        makeEvent({
+          method: 'POST',
+          path: '/api/v1/users/me/cvs',
+          userId: 'cand_attacker',
+          role: 'candidate',
+          body: { s3Key: badKey, fileName: 'stolen.pdf', fileSize: 1024 }
+        }),
+        { docClient: mockDdb, tableName: 'security-test-table' }
+      );
+      assert.equal(res.statusCode, 400, `Expected 400 for ${badKey}`);
+    }
+  });
+
+  await t.test('SEC-05: suspended live profile is rejected (403) across applications, jobs, and users', async () => {
+    const suspendedDb = {
+      async send(command) {
+        if (command.constructor.name === 'GetCommand' && command.input.Key.PK === 'USER#cand_susp') {
+          return { Item: { userId: 'cand_susp', platformRole: 'candidate', accountStatus: 'SUSPENDED', tokenVersion: 1 } };
+        }
+        return {};
+      }
+    };
+    const appRes = await handleApplications(
+      makeEvent({ method: 'GET', path: '/api/v1/applications/my', userId: 'cand_susp', role: 'candidate' }),
+      { docClient: suspendedDb, tableName: 'security-test-table' }
+    );
+    assert.equal(appRes.statusCode, 403);
+    assert.equal(decode(appRes).error.code, 'ACCOUNT_SUSPENDED');
+
+    const userRes = await handleUsers(
+      makeEvent({ method: 'GET', path: '/api/v1/users/me', userId: 'cand_susp', role: 'candidate' }),
+      { docClient: suspendedDb, tableName: 'security-test-table' }
+    );
+    assert.equal(userRes.statusCode, 403);
+
+    const jobRes = await handleJobs(
+      makeEvent({ method: 'GET', path: '/api/v1/jobs/my', userId: 'cand_susp', role: 'recruiter' }),
+      { docClient: suspendedDb, tableName: 'security-test-table' }
+    );
+    assert.equal(jobRes.statusCode, 403);
+  });
+
+  await t.test('SEC-09: POST /applications ignores forged initial status and PATCH /status enforces BR-STATE-02', async () => {
+    let persistedStatus = '';
+    const submitDb = {
+      async send(command) {
+        if (command.constructor.name === 'GetCommand') {
+          if (command.input.Key.PK === 'JOB#job_1') {
+            return { Item: { jobId: 'job_1', companyId: 'comp_A', title: 'Engineer', status: 'OPEN' } };
+          }
+          return {};
+        }
+        if (command.constructor.name === 'TransactWriteCommand') {
+          persistedStatus = command.input.TransactItems[0].Put.Item.status;
+          return {};
+        }
+        return {};
+      }
+    };
+    const submitRes = await handleApplications(
+      makeEvent({
+        method: 'POST',
+        path: '/api/v1/applications',
+        userId: 'cand_1',
+        role: 'candidate',
+        body: {
+          jobId: 'job_1',
+          documentId: 'doc_123_abc',
+          s3Key: 'quarantine/comp_A/job_1/doc_123_abc.pdf',
+          consentAi: true,
+          status: 'HIRED'
+        }
+      }),
+      {
+        docClient: submitDb,
+        s3Client: { async send() { return { VersionId: 'v1', ContentLength: 1024, Metadata: { 'candidate-id': 'cand_1' } }; } },
+        tableName: 'security-test-table',
+        bucketName: 'test-bucket'
+      }
+    );
+    assert.equal(submitRes.statusCode, 201);
+    assert.equal(persistedStatus, 'SUBMITTED');
+
+    const invitedDb = {
+      async send(command) {
+        if (command.constructor.name === 'GetCommand' && command.input.Key.PK === 'APP#app_invited') {
+          return { Item: { applicationId: 'app_invited', candidateId: 'cand_1', companyId: 'comp_A', jobId: 'job_1', status: 'INVITED' } };
+        }
+        return {};
+      }
+    };
+    const patchRes = await handleApplications(
+      makeEvent({
+        method: 'PATCH',
+        path: '/api/v1/applications/app_invited/status',
+        pathParameters: { id: 'app_invited' },
+        userId: 'cand_1',
+        role: 'candidate',
+        body: { status: 'WITHDRAWN' }
+      }),
+      { docClient: invitedDb, tableName: 'security-test-table' }
+    );
+    assert.equal(patchRes.statusCode, 409);
+    assert.equal(decode(patchRes).error.code, 'CONFLICT');
   });
 });

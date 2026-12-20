@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { handler as connect } from '../../dist/functions/ws/connect/index.js';
+import { handleConnect } from '../../dist/functions/ws/connect/index.js';
 import { handleDisconnect } from '../../dist/functions/ws/disconnect/index.js';
 import { handleNotify } from '../../dist/functions/ws/notify/index.js';
 
 test('$connect rejects requests without an authentication token', async () => {
-  const result = await connect({
+  const result = await handleConnect({
     requestContext: { connectionId: 'connection_1' },
     queryStringParameters: {}
   });
@@ -15,16 +15,73 @@ test('$connect rejects requests without an authentication token', async () => {
   assert.equal(result.body, 'Unauthorized');
 });
 
+test('$connect maps super_admin to admin role and rejects suspended profiles', async () => {
+  const savedItems = [];
+  const okResult = await handleConnect(
+    {
+      requestContext: { connectionId: 'conn_admin' },
+      queryStringParameters: { token: 'valid-jwt' }
+    },
+    {
+      tableName: 'test-table',
+      verifier: {
+        async verify() {
+          return { sub: 'adm_1', 'cognito:groups': ['super_admin'], 'custom:token_version': '1' };
+        }
+      },
+      docClient: {
+        async send(command) {
+          if (command.constructor.name === 'GetCommand') {
+            return { Item: { userId: 'adm_1', platformRole: 'super_admin', accountStatus: 'ACTIVE', tokenVersion: 1 } };
+          }
+          if (command.constructor.name === 'PutCommand') {
+            savedItems.push(command.input.Item);
+          }
+          return {};
+        }
+      }
+    }
+  );
+  assert.equal(okResult.statusCode, 200);
+  assert.equal(savedItems.length, 1);
+  assert.equal(savedItems[0].role, 'admin');
 
-test('$disconnect removes the connection metadata from DynamoDB', async () => {
-  let deletedCommand;
+  const suspendedResult = await handleConnect(
+    {
+      requestContext: { connectionId: 'conn_susp' },
+      queryStringParameters: { token: 'valid-jwt' }
+    },
+    {
+      tableName: 'test-table',
+      verifier: {
+        async verify() {
+          return { sub: 'usr_susp', 'cognito:groups': ['candidate'] };
+        }
+      },
+      docClient: {
+        async send(command) {
+          if (command.constructor.name === 'GetCommand') {
+            return { Item: { userId: 'usr_susp', accountStatus: 'SUSPENDED' } };
+          }
+          return {};
+        }
+      }
+    }
+  );
+  assert.equal(suspendedResult.statusCode, 401);
+});
+
+test('$disconnect removes both WSCONN# and WSCONN_COMP# metadata from DynamoDB', async () => {
+  const deletedKeys = [];
   const result = await handleDisconnect(
     { requestContext: { connectionId: 'conn_1' } },
     {
       tableName: 'test-table',
       docClient: {
         async send(command) {
-          deletedCommand = command;
+          assert.equal(command.constructor.name, 'DeleteCommand');
+          assert.equal(command.input.TableName, 'test-table');
+          deletedKeys.push(command.input.Key);
           return {};
         }
       }
@@ -32,9 +89,10 @@ test('$disconnect removes the connection metadata from DynamoDB', async () => {
   );
 
   assert.equal(result.statusCode, 200);
-  assert.equal(deletedCommand.constructor.name, 'DeleteCommand');
-  assert.equal(deletedCommand.input.TableName, 'test-table');
-  assert.deepEqual(deletedCommand.input.Key, { PK: 'WSCONN#conn_1', SK: 'METADATA' });
+  assert.deepEqual(deletedKeys, [
+    { PK: 'WSCONN#conn_1', SK: 'METADATA' },
+    { PK: 'WSCONN_COMP#conn_1', SK: 'METADATA' }
+  ]);
 });
 
 test('WebSocket notify posts status to active clients and deletes stale connections', async () => {
@@ -90,7 +148,11 @@ test('WebSocket notify posts status to active clients and deletes stale connecti
   assert.equal(livePayload.type, 'APPLICATION_AI_STATUS');
   assert.equal(livePayload.applicationId, 'app_1');
   assert.equal(livePayload.aiScore, 87);
-  const deleteCommand = ddbCommands.find((command) => command.constructor.name === 'DeleteCommand');
-  assert.ok(deleteCommand);
-  assert.deepEqual(deleteCommand.input.Key, { PK: 'WSCONN#conn_gone', SK: 'METADATA' });
+  const deleteKeys = ddbCommands
+    .filter((command) => command.constructor.name === 'DeleteCommand')
+    .map((command) => command.input.Key);
+  assert.deepEqual(deleteKeys, [
+    { PK: 'WSCONN#conn_gone', SK: 'METADATA' },
+    { PK: 'WSCONN_COMP#conn_gone', SK: 'METADATA' }
+  ]);
 });

@@ -14,7 +14,7 @@ import {
 import { renderStructuredCvToPdfBuffer } from '../../../dist/shared/cv/pdf-renderer.js';
 import { compareStructuredCvs } from '../../../dist/shared/cv/version-diff.js';
 import { extractUserFromEvent } from '../../../dist/shared/tenant-guard.js';
-import { handleCvAssistant } from '../../../dist/functions/api/cv-assistant/index.js';
+import { handleCvAnalysisWorker, handleCvAssistant } from '../../../dist/functions/api/cv-assistant/index.js';
 import { handleApplications } from '../../../dist/functions/api/applications/index.js';
 
 function makeSampleCvDoc() {
@@ -97,6 +97,179 @@ function makeCandidateEvent(overrides = {}) {
     ...overrides
   };
 }
+
+test('POST /cvs/{cvId}/analyze queues one task and returns 202 without invoking Bedrock inline', async () => {
+  let queueInput;
+  let queueSends = 0;
+  let storedTask;
+  let bedrockCalls = 0;
+  const structuredDoc = makeSampleCvDoc();
+  const mockDdb = {
+    async send(command) {
+      if (command.constructor.name === 'PutCommand' && command.input.Item?.entityType === 'CV_ANALYSIS_TASK') {
+        storedTask = command.input.Item;
+        return {};
+      }
+      if (command.constructor.name !== 'GetCommand') return {};
+      const { PK, SK } = command.input.Key || {};
+      if (PK === 'USER#usr_cdd_1' && SK === 'CV#cv_1') {
+        return { Item: { cvId: 'cv_1', userId: 'usr_cdd_1' } };
+      }
+      if (PK === 'CV#cv_1' && SK === 'VER#v0001') {
+        return {
+          Item: {
+            cvId: 'cv_1',
+            userId: 'usr_cdd_1',
+            versionId: 'v0001',
+            structuredJsonS3Key: 'cv-artifacts/structured.json'
+          }
+        };
+      }
+      if (PK === 'CV#cv_1' && SK === 'ANALYSIS_TASK#v0001') return { Item: storedTask };
+      return {};
+    }
+  };
+  const mockS3 = {
+    async send(command) {
+      if (command.constructor.name === 'GetObjectCommand') {
+        return { Body: { async transformToString() { return JSON.stringify(structuredDoc); } } };
+      }
+      return {};
+    }
+  };
+  const mockSqs = {
+    async send(command) {
+      queueSends += 1;
+      queueInput = command.input;
+      return {};
+    }
+  };
+  const mockBedrock = {
+    async send() {
+      bedrockCalls += 1;
+      throw new Error('Bedrock must not run inside the API request');
+    }
+  };
+
+  const response = await handleCvAssistant(
+    makeCandidateEvent({
+      httpMethod: 'POST',
+      path: '/api/v1/cvs/cv_1/analyze',
+      pathParameters: { cvId: 'cv_1' },
+      body: JSON.stringify({ versionId: 'v0001' })
+    }),
+    {
+      docClient: mockDdb,
+      s3Client: mockS3,
+      bedrockClient: mockBedrock,
+      sqsClient: mockSqs,
+      analysisQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/cv-analysis'
+    }
+  );
+
+  assert.equal(response.statusCode, 202);
+  const responseData = JSON.parse(response.body).data;
+  assert.equal(responseData.status, 'PROCESSING');
+  assert.equal(bedrockCalls, 0);
+  assert.equal(queueInput.QueueUrl, 'https://sqs.us-east-1.amazonaws.com/123456789012/cv-analysis');
+  assert.deepEqual(JSON.parse(queueInput.MessageBody), {
+    taskId: responseData.analysisId,
+    cvId: 'cv_1',
+    versionId: 'v0001',
+    userId: 'usr_cdd_1'
+  });
+
+  const duplicateResponse = await handleCvAssistant(
+    makeCandidateEvent({
+      httpMethod: 'POST',
+      path: '/api/v1/cvs/cv_1/analyze',
+      pathParameters: { cvId: 'cv_1' },
+      body: JSON.stringify({ versionId: 'v0001' })
+    }),
+    {
+      docClient: mockDdb,
+      s3Client: mockS3,
+      bedrockClient: mockBedrock,
+      sqsClient: mockSqs,
+      analysisQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/cv-analysis'
+    }
+  );
+  assert.equal(duplicateResponse.statusCode, 202);
+  assert.equal(JSON.parse(duplicateResponse.body).data.analysisId, responseData.analysisId);
+  assert.equal(queueSends, 1);
+});
+
+test('CV analysis worker marks the task failed and reports a batch failure after retry limit', async () => {
+  let failureUpdate;
+  const task = { taskId: 'ana_task_1', cvId: 'cv_1', versionId: 'v0001', userId: 'usr_cdd_1' };
+  const mockDdb = {
+    async send(command) {
+      if (command.constructor.name === 'GetCommand') {
+        const { PK, SK } = command.input.Key || {};
+        if (PK === 'CV#cv_1' && SK === 'ANALYSIS_TASK#v0001') {
+          return { Item: { ...task, analysisId: task.taskId, status: 'PROCESSING' } };
+        }
+        return {};
+      }
+      if (command.constructor.name === 'UpdateCommand') {
+        failureUpdate = command.input;
+        return {};
+      }
+      return {};
+    }
+  };
+
+  const result = await handleCvAnalysisWorker({
+    Records: [{
+      messageId: 'message-1',
+      body: JSON.stringify(task),
+      attributes: { ApproximateReceiveCount: '3' }
+    }]
+  }, { docClient: mockDdb, tableName: 'table' });
+
+  assert.deepEqual(result.batchItemFailures, [{ itemIdentifier: 'message-1' }]);
+  assert.equal(failureUpdate.ExpressionAttributeValues[':failed'], 'FAILED');
+  assert.equal(failureUpdate.ExpressionAttributeValues[':taskId'], task.taskId);
+});
+
+test('GET /cvs/{cvId}/analysis reports processing and failed task states', async () => {
+  for (const status of ['PROCESSING', 'FAILED']) {
+    const task = {
+      analysisId: 'ana_task_1',
+      cvId: 'cv_1',
+      versionId: 'v0001',
+      userId: 'usr_cdd_1',
+      status,
+      errorMessage: status === 'FAILED' ? 'Analysis failed' : undefined,
+      decisionMap: {}
+    };
+    const mockDdb = {
+      async send(command) {
+        if (command.constructor.name !== 'GetCommand') return {};
+        const { PK, SK } = command.input.Key || {};
+        if (PK === 'CV#cv_1' && SK === 'ANALYSIS_TASK#v0001') return { Item: task };
+        return {};
+      }
+    };
+
+    const response = await handleCvAssistant(
+      makeCandidateEvent({
+        httpMethod: 'GET',
+        path: '/api/v1/cvs/cv_1/analysis',
+        pathParameters: { cvId: 'cv_1' },
+        queryStringParameters: { versionId: 'v0001' }
+      }),
+      { docClient: mockDdb, tableName: 'table' }
+    );
+
+    assert.equal(response.statusCode, 200);
+    const data = JSON.parse(response.body).data;
+    assert.equal(data.status, status);
+    assert.equal(data.analysisId, task.analysisId);
+    assert.equal(data.errorMessage, task.errorMessage || null);
+    assert.equal(data.analysis, null);
+  }
+});
 
 test('CandidateJobMatchSchema enforces exact scoreBreakdown sum and reference disclaimer', () => {
   const valid = {

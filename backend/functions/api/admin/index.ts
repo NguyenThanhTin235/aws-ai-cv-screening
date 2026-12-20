@@ -20,7 +20,7 @@ import {
   UpdateCommand
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
-import { successResponse, errorResponse } from '../../../shared/response.js';
+import { successResponse, errorResponse, setRequestOriginFromEvent } from '../../../shared/response.js';
 import { requireActiveAuth, assertPermission, AuthError } from '../../../shared/tenant-guard.js';
 import type { Permission } from '../../../shared/rbac/permissions.js';
 import { logInfo } from '../../../shared/logger.js';
@@ -216,6 +216,7 @@ export async function handleAdmin(
   event: APIGatewayProxyEvent,
   deps: AdminDeps = {}
 ): Promise<APIGatewayProxyResult> {
+  setRequestOriginFromEvent(event);
   const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
   const sqs = deps.sqsClient || (defaultSqs as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
   const sfn = deps.sfnClient || (defaultSfn as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });

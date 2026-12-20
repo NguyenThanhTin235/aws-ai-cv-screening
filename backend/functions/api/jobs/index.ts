@@ -4,19 +4,40 @@ import {
   PutCommand,
   QueryCommand,
   UpdateCommand,
-  DeleteCommand,
-  ScanCommand
+  DeleteCommand
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
-import { successResponse, errorResponse } from '../../../shared/response.js';
+import { successResponse, errorResponse, setRequestOriginFromEvent } from '../../../shared/response.js';
 import {
-  requireAuth,
+  requireActiveAuth,
+  extractUserFromEvent,
   assertPermission,
   assertCompanyAccess,
   assertJobOwnership,
   AuthError
 } from '../../../shared/tenant-guard.js';
 import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
+
+async function getOptionalActiveUser(
+  event: APIGatewayProxyEvent,
+  ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
+  tableName: string
+) {
+  if (!extractUserFromEvent(event)) return null;
+  try {
+    return await requireActiveAuth(event, ddb, tableName);
+  } catch {
+    return null;
+  }
+}
+
+function sanitizePublicJob(item: Record<string, unknown>): Record<string, unknown> {
+  const { createdByEmail: _omitted, ...safeItem } = item;
+  return {
+    ...safeItem,
+    id: safeItem.jobId || (typeof safeItem.PK === 'string' ? safeItem.PK.replace('JOB#', '') : undefined)
+  };
+}
 
 export interface RubricWeights {
   skills: number;
@@ -60,7 +81,18 @@ export interface JobEntity {
   updatedAt: string;
 }
 
-export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
+export interface JobsDeps {
+  docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  tableName?: string;
+}
+
+export async function handleJobs(
+  event: APIGatewayProxyEvent,
+  deps: JobsDeps = {}
+): Promise<APIGatewayProxyResult> {
+  setRequestOriginFromEvent(event);
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const tableName = deps.tableName || TABLE_NAME;
   const method = event.httpMethod || 'GET';
   const path = event.path || '';
   const pathParams = event.pathParameters || {};
@@ -68,14 +100,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
   try {
     // 0. GET /api/v1/jobs/my (Recruiter: strictly list ONLY jobs owned by this recruiter)
     if (method === 'GET' && path.endsWith('/jobs/my')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       if (user.platformRole !== 'super_admin') assertPermission(user, 'company:read');
 
       let items: JobEntity[] = [];
       if (user.companyId) {
-        const res = await docClient.send(
+        const res = await ddb.send(
           new QueryCommand({
-            TableName: TABLE_NAME,
+            TableName: tableName,
             IndexName: 'GSI1',
             KeyConditionExpression: 'GSI1PK = :cpk AND begins_with(GSI1SK, :csk)',
             ExpressionAttributeValues: {
@@ -108,9 +140,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
 
-      const res = await docClient.send(
+      const res = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: {
             PK: `JOB#${jobId}`,
             SK: 'METADATA'
@@ -122,11 +154,26 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng với mã: ${jobId}`, 404);
       }
 
-      const itemData = res.Item as any;
-      return successResponse({
-        ...itemData,
-        id: itemData.jobId || (itemData.PK ? itemData.PK.replace('JOB#', '') : undefined)
-      });
+      const itemData = res.Item as Record<string, unknown>;
+      const caller = await getOptionalActiveUser(event, ddb, tableName);
+      const isAdminOrOwner = Boolean(
+        caller &&
+          (caller.role === 'admin' ||
+            (caller.role === 'recruiter' && caller.companyId && caller.companyId === itemData.companyId))
+      );
+      const isApproved = String(itemData.moderationStatus || 'APPROVED') === 'APPROVED';
+      if (!isApproved && !isAdminOrOwner) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng với mã: ${jobId}`, 404);
+      }
+
+      return successResponse(
+        isAdminOrOwner
+          ? {
+              ...itemData,
+              id: itemData.jobId || (typeof itemData.PK === 'string' ? itemData.PK.replace('JOB#', '') : undefined)
+            }
+          : sanitizePublicJob(itemData)
+      );
     }
 
     // 2. GET /api/v1/companies/{id}/jobs
@@ -136,9 +183,16 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('BAD_REQUEST', 'Thiếu mã công ty trong đường dẫn (companyId)', 400);
       }
 
-      const res = await docClient.send(
+      const caller = await getOptionalActiveUser(event, ddb, tableName);
+      const isAdminOrOwner = Boolean(
+        caller &&
+          (caller.role === 'admin' ||
+            (caller.role === 'recruiter' && caller.companyId && caller.companyId === companyId))
+      );
+
+      const res = await ddb.send(
         new QueryCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           IndexName: 'GSI1',
           KeyConditionExpression: 'GSI1PK = :cpk AND begins_with(GSI1SK, :csk)',
           ExpressionAttributeValues: {
@@ -149,7 +203,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         })
       );
 
-      return successResponse(res.Items || [], { total: res.Count || 0 });
+      const rawItems = (res.Items || []) as Array<Record<string, unknown>>;
+      const visibleItems = isAdminOrOwner
+        ? rawItems
+        : rawItems
+            .filter((j) => String(j.moderationStatus || 'APPROVED') === 'APPROVED')
+            .map((j) => sanitizePublicJob(j));
+
+      return successResponse(visibleItems, { total: visibleItems.length });
     }
 
     // 3. GET /api/v1/jobs (List with filters & pagination)
@@ -171,71 +232,66 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         }
       }
 
-      // Query open jobs via GSI2
-      let queryResult;
-      try {
-        queryResult = await docClient.send(
+      // Query open jobs via GSI2 in a bounded pagination loop until `limit` matching items are collected
+      let items: JobEntity[] = [];
+      let pageCursor = exclusiveStartKey;
+      let lastEvaluatedKey: Record<string, unknown> | undefined;
+      const MAX_PAGES = 5;
+
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const queryResult = await ddb.send(
           new QueryCommand({
-            TableName: TABLE_NAME,
+            TableName: tableName,
             IndexName: 'GSI2',
             KeyConditionExpression: 'GSI2PK = :statusKey',
             ExpressionAttributeValues: {
               ':statusKey': 'JOBS#STATUS#OPEN'
             },
             ScanIndexForward: false,
-            Limit: limit * 2, // fetch extra to account for in-memory filters
-            ExclusiveStartKey: exclusiveStartKey
+            Limit: limit * 2,
+            ...(pageCursor ? { ExclusiveStartKey: pageCursor } : {})
           })
         );
-      } catch {
-        // Fallback to Scan if GSI2 is still indexing or during local simulation
-        queryResult = await docClient.send(
-          new ScanCommand({
-            TableName: TABLE_NAME,
-            FilterExpression: 'entityType = :entityType AND #st = :status',
-            ExpressionAttributeNames: { '#st': 'status' },
-            ExpressionAttributeValues: {
-              ':entityType': 'JOB',
-              ':status': 'OPEN'
-            },
-            Limit: 100
-          })
-        );
+
+        let batch = (queryResult.Items || []) as JobEntity[];
+
+        // Public job board only displays approved jobs (exclude PENDING & SUSPENDED)
+        batch = batch.filter((j) => (j.moderationStatus || 'APPROVED') === 'APPROVED');
+
+        if (keyword) {
+          batch = batch.filter((j) => {
+            const titleMatch = j.title?.toLowerCase().includes(keyword);
+            const descMatch = j.description?.toLowerCase().includes(keyword);
+            const companyMatch = j.companyName?.toLowerCase().includes(keyword);
+            const skillMatch = Array.isArray(j.skills) && j.skills.some((s) => s.toLowerCase().includes(keyword));
+            return titleMatch || descMatch || companyMatch || skillMatch;
+          });
+        }
+
+        if (level && level !== 'ALL') {
+          batch = batch.filter((j) => j.level === level);
+        }
+
+        if (workplaceType && workplaceType !== 'ALL') {
+          batch = batch.filter((j) => j.workplaceType === workplaceType);
+        }
+
+        if (provinceId && provinceId !== 'all') {
+          batch = batch.filter((j) => j.provinceId === provinceId || j.location?.toLowerCase().includes(provinceId));
+        }
+
+        items.push(...batch);
+        lastEvaluatedKey = queryResult.LastEvaluatedKey as Record<string, unknown> | undefined;
+        if (!lastEvaluatedKey || items.length >= limit) {
+          break;
+        }
+        pageCursor = lastEvaluatedKey;
       }
 
-      let items = (queryResult.Items || []) as JobEntity[];
-
-      // Public job board only displays approved jobs (exclude PENDING & SUSPENDED)
-      items = items.filter((j) => (j.moderationStatus || 'APPROVED') === 'APPROVED');
-
-      // Filter in-memory for rich text keyword / fields
-      if (keyword) {
-        items = items.filter((j) => {
-          const titleMatch = j.title?.toLowerCase().includes(keyword);
-          const descMatch = j.description?.toLowerCase().includes(keyword);
-          const companyMatch = j.companyName?.toLowerCase().includes(keyword);
-          const skillMatch = Array.isArray(j.skills) && j.skills.some((s) => s.toLowerCase().includes(keyword));
-          return titleMatch || descMatch || companyMatch || skillMatch;
-        });
-      }
-
-      if (level && level !== 'ALL') {
-        items = items.filter((j) => j.level === level);
-      }
-
-      if (workplaceType && workplaceType !== 'ALL') {
-        items = items.filter((j) => j.workplaceType === workplaceType);
-      }
-
-      if (provinceId && provinceId !== 'all') {
-        items = items.filter((j) => j.provinceId === provinceId || j.location?.toLowerCase().includes(provinceId));
-      }
-
-      const pagedItems = items.slice(0, limit).map((j: any) => ({
-        ...j,
-        id: j.jobId || (j.PK ? j.PK.replace('JOB#', '') : undefined)
-      }));
-      const nextKey = queryResult.LastEvaluatedKey;
+      const pagedItems = items
+        .slice(0, limit)
+        .map((j) => sanitizePublicJob(j as unknown as Record<string, unknown>));
+      const nextKey = items.length > limit ? undefined : lastEvaluatedKey;
       const nextCursor = nextKey
         ? Buffer.from(JSON.stringify(nextKey)).toString('base64')
         : null;
@@ -250,7 +306,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 4. POST /api/v1/jobs (Create new Job by Recruiter)
     if (method === 'POST') {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'jobs:create');
 
       if (!event.body) {
@@ -339,7 +395,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         benefits: Array.isArray(benefits) ? benefits : [],
         rubricWeights: weights,
         status: 'OPEN',
-        moderationStatus: user.role === 'admin' ? 'APPROVED' : 'PENDING',
+        moderationStatus: user.platformRole === 'super_admin' ? 'APPROVED' : 'PENDING',
         createdBy: user.userId,
         createdByEmail: user.email,
         deadline: deadline || '2026-12-31T23:59:59.000Z',
@@ -347,9 +403,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         updatedAt: now
       };
 
-      await docClient.send(
+      await ddb.send(
         new PutCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Item: newJob
         })
       );
@@ -375,14 +431,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 5. PATCH /api/v1/jobs/{id}/status (Toggle Status OPEN / CLOSED)
     if (method === 'PATCH' && path.endsWith('/status') && pathParams.id) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
 
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
 
-      const existing = await docClient.send(
+      const existing = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -391,12 +447,13 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
 
-      assertJobOwnership(user, existing.Item);
+      const existingItem = existing.Item as Record<string, unknown>;
+      assertJobOwnership(user, existingItem);
 
       const body = event.body ? JSON.parse(event.body) : {};
       const newStatus = body.status === 'CLOSED' ? 'CLOSED' : 'OPEN';
 
-      if (existing.Item.moderationStatus === 'SUSPENDED' && user.platformRole !== 'super_admin' && newStatus === 'OPEN') {
+      if (existingItem.moderationStatus === 'SUSPENDED' && user.platformRole !== 'super_admin' && newStatus === 'OPEN') {
         return errorResponse(
           'FORBIDDEN',
           'Tin tuyển dụng đang bị quản trị viên tạm khóa, không thể tự mở lại.',
@@ -406,15 +463,15 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
       const now = new Date().toISOString();
 
-      await docClient.send(
+      await ddb.send(
         new UpdateCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' },
           UpdateExpression: 'SET #st = :newStatus, GSI1SK = :gsi1sk, GSI2PK = :gsi2pk, updatedAt = :now',
           ExpressionAttributeNames: { '#st': 'status' },
           ExpressionAttributeValues: {
             ':newStatus': newStatus,
-            ':gsi1sk': `JOB#${newStatus}#${existing.Item.createdAt}`,
+            ':gsi1sk': `JOB#${newStatus}#${String(existingItem.createdAt || now)}`,
             ':gsi2pk': `JOBS#STATUS#${newStatus}`,
             ':now': now
           }
@@ -430,14 +487,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 6. PUT /api/v1/jobs/{id} (Update Job & Rubric by Owner Recruiter)
     if (method === 'PUT' && pathParams.id) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
 
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
 
-      const existing = await docClient.send(
+      const existing = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -446,14 +503,15 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
 
-      assertJobOwnership(user, existing.Item);
+      const existingItem = existing.Item as Record<string, unknown>;
+      assertJobOwnership(user, existingItem);
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu cập nhật tin tuyển dụng', 400);
       }
 
       const body = JSON.parse(event.body);
-      const weights: RubricWeights = body.rubricWeights || existing.Item.rubricWeights || {
+      const weights: RubricWeights = body.rubricWeights || (existingItem.rubricWeights as RubricWeights) || {
         skills: 40,
         experience: 30,
         education: 15,
@@ -476,23 +534,23 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
       const now = new Date().toISOString();
       const requiresReview = user.platformRole !== 'super_admin';
-      const wasSuspended = existing.Item.moderationStatus === 'SUSPENDED';
+      const wasSuspended = existingItem.moderationStatus === 'SUSPENDED';
 
       const updatedItem: Record<string, unknown> = {
-        ...existing.Item,
-        title: body.title ?? existing.Item.title,
-        companyName: body.companyName ?? existing.Item.companyName,
-        level: body.level ?? existing.Item.level,
-        workplaceType: body.workplaceType ?? existing.Item.workplaceType,
-        employmentType: body.employmentType ?? existing.Item.employmentType,
-        location: body.location ?? existing.Item.location,
-        provinceId: body.provinceId ?? existing.Item.provinceId,
-        salary: body.salary ?? existing.Item.salary,
-        experience: body.experience ?? existing.Item.experience,
-        skills: Array.isArray(body.skills) ? body.skills : existing.Item.skills,
-        description: body.description ?? existing.Item.description,
-        requirements: Array.isArray(body.requirements) ? body.requirements : existing.Item.requirements,
-        benefits: Array.isArray(body.benefits) ? body.benefits : existing.Item.benefits,
+        ...existingItem,
+        title: body.title ?? existingItem.title,
+        companyName: body.companyName ?? existingItem.companyName,
+        level: body.level ?? existingItem.level,
+        workplaceType: body.workplaceType ?? existingItem.workplaceType,
+        employmentType: body.employmentType ?? existingItem.employmentType,
+        location: body.location ?? existingItem.location,
+        provinceId: body.provinceId ?? existingItem.provinceId,
+        salary: body.salary ?? existingItem.salary,
+        experience: body.experience ?? existingItem.experience,
+        skills: Array.isArray(body.skills) ? body.skills : existingItem.skills,
+        description: body.description ?? existingItem.description,
+        requirements: Array.isArray(body.requirements) ? body.requirements : existingItem.requirements,
+        benefits: Array.isArray(body.benefits) ? body.benefits : existingItem.benefits,
         rubricWeights: weights,
         ...(requiresReview
           ? {
@@ -501,7 +559,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
               ...(wasSuspended
                 ? {
                     status: 'OPEN',
-                    GSI1SK: `JOB#OPEN#${existing.Item.createdAt}`,
+                    GSI1SK: `JOB#OPEN#${existingItem.createdAt}`,
                     GSI2PK: 'JOBS#STATUS#OPEN'
                   }
                 : {})
@@ -510,9 +568,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         updatedAt: now
       };
 
-      await docClient.send(
+      await ddb.send(
         new PutCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Item: updatedItem
         })
       );
@@ -541,14 +599,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 7. DELETE /api/v1/jobs/{id} (Delete Job by Owner Recruiter)
     if (method === 'DELETE' && pathParams.id) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
 
       const rawId = pathParams.id;
       const jobId = rawId.startsWith('job_') ? rawId : `job_${rawId}`;
 
-      const existing = await docClient.send(
+      const existing = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -557,11 +615,11 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('NOT_FOUND', `Không tìm thấy tin tuyển dụng: ${jobId}`, 404);
       }
 
-      assertJobOwnership(user, existing.Item);
+      assertJobOwnership(user, existing.Item as Record<string, unknown>);
 
-      await docClient.send(
+      await ddb.send(
         new DeleteCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `JOB#${jobId}`, SK: 'METADATA' }
         })
       );
@@ -584,4 +642,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       500
     );
   }
+}
+
+export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
+  return handleJobs(event);
 };

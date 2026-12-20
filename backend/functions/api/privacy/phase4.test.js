@@ -111,7 +111,9 @@ test('executeDsrAnonymization deletes S3 files, anonymizes APP#, and disables Co
       },
       s3Client: {
         send: async (cmd) => {
-          s3Deleted.push(cmd.input.Key);
+          if (cmd.constructor.name === 'DeleteObjectCommand') {
+            s3Deleted.push(cmd.input.Key);
+          }
           return {};
         }
       },
@@ -172,6 +174,7 @@ test('privacy export scopes every DynamoDB query to the authenticated candidate 
         send: async (cmd) => {
           const input = cmd.input;
           if (cmd.constructor.name === 'GetCommand') {
+            if (input.Key.PK === 'RBAC#ROLE') return {};
             assert.equal(input.Key.PK, 'USER#usr_cdd_1');
             return input.Key.SK === 'PROFILE'
               ? { Item: { fullName: 'Candidate One', email: 'cdd@example.com', phone: '0900' } }

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { handler } = require('./index.js');
+const { handler } = require('../../../dist/functions/api/health/index.js');
 
 test('GET /api/v1/health returns 200 with UP status and CORS headers', async () => {
   const response = await handler({});

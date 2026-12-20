@@ -101,12 +101,20 @@ export async function handleNotify(event: NotifyEvent, deps: NotifyDeps = {}) {
           const errName = (err as { name?: string })?.name;
           if (status === 410 || errName === 'GoneException') {
             cleaned += 1;
-            await ddb.send(
-              new DeleteCommand({
-                TableName: tableName,
-                Key: { PK: `WSCONN#${connectionId}`, SK: 'METADATA' }
-              })
-            );
+            await Promise.allSettled([
+              ddb.send(
+                new DeleteCommand({
+                  TableName: tableName,
+                  Key: { PK: `WSCONN#${connectionId}`, SK: 'METADATA' }
+                })
+              ),
+              ddb.send(
+                new DeleteCommand({
+                  TableName: tableName,
+                  Key: { PK: `WSCONN_COMP#${connectionId}`, SK: 'METADATA' }
+                })
+              )
+            ]);
           } else {
             failed += 1;
             console.warn(`[WS Notify] Failed to push to ${connectionId}:`, err);

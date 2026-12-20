@@ -5,6 +5,7 @@ import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { emitPipelineMetric } from '../../../shared/monitoring/emf.js';
 import { aggregateLines, type TextractBlockLike } from '../../../shared/ai/textract-utils.js';
 import { redactPii } from '../../../shared/ai/pii-redactor.js';
+import { logWarn } from '../../../shared/logger.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const QUARANTINE_BUCKET = process.env.QUARANTINE_BUCKET || '';
@@ -60,10 +61,18 @@ export async function collectAndRedact(event: ExtractEvent, deps: ExtractDeps = 
     };
   }
 
-  if (status === 'FAILED' || status === 'PARTIAL_SUCCESS') {
+  if (status === 'FAILED') {
     throw new TextractJobFailedError(
       `Textract job ${event.textractJobId} ended with status ${status}: ${String(firstRes.StatusMessage || '')}`
     );
+  }
+  if (status === 'PARTIAL_SUCCESS') {
+    logWarn('TEXTRACT_PARTIAL_SUCCESS', {
+      applicationId: event.applicationId,
+      textractJobId: event.textractJobId,
+      statusMessage: String(firstRes.StatusMessage || ''),
+      warnings: firstRes.Warnings
+    });
   }
 
   const allBlocks: TextractBlockLike[] = Array.isArray(firstRes.Blocks)

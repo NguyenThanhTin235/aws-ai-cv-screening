@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import { AppDialogModal } from '../common/AppDialogModal';
 import { RecommendationCard } from './RecommendationCard';
@@ -120,6 +120,7 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
   const [decisionMap, setDecisionMap] = useState<Record<string, RecommendationDecisionState>>({});
 
   const [editorDoc, setEditorDoc] = useState<StructuredCvDocument | null>(null);
+  const isDirtyRef = useRef(false);
   const [lastDraftSavedAt, setLastDraftSavedAt] = useState<string | null>(null);
   const [rewritingRecId, setRewritingRecId] = useState<string | null>(null);
 
@@ -174,6 +175,7 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
         } catch {
           // ignore localStorage errors
         }
+        isDirtyRef.current = false;
       } catch (err: any) {
         if (active) setError(err?.message || 'Không thể khởi tạo phiên phân tích CV bằng AI.');
       } finally {
@@ -186,10 +188,11 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
     };
   }, [mode, cvId, baseVersionId, jobId, localDraftKey]);
 
-  // Debounced auto-save draft to prevent data loss on reload
+  // Debounced auto-save draft only after user edits/accepts to prevent mount-time write
   useEffect(() => {
-    if (!editorDoc) return;
+    if (!editorDoc || !isDirtyRef.current) return;
     const timer = setTimeout(() => {
+      isDirtyRef.current = false;
       const now = new Date().toISOString();
       try {
         localStorage.setItem(
@@ -225,6 +228,7 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
       });
       setDecisionMap((prev) => ({ ...prev, [rec.recommendationId]: res.decision }));
       if (editorDoc) {
+        isDirtyRef.current = true;
         setEditorDoc(applyRecommendationClientSide(editorDoc, rec, text));
       }
     } catch (err: any) {
@@ -262,6 +266,7 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
       });
       setDecisionMap((prev) => ({ ...prev, [rec.recommendationId]: res.decision }));
       if (editorDoc) {
+        isDirtyRef.current = true;
         setEditorDoc(applyRecommendationClientSide(editorDoc, rec, editedText));
       }
     } catch (err: any) {
@@ -296,32 +301,55 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
 
   const handleApplyBatchSafe = async () => {
     if (!editorDoc) return;
+    const eligible = recommendations.filter((rec) => {
+      const dec = decisionMap[rec.recommendationId];
+      if (dec?.status === 'REJECTED' || dec?.status === 'ACCEPTED' || dec?.status === 'EDITED') return false;
+      // Strictly skip any unconfirmed CLARIFY_MISSING_FACT items per BR-OPT-02
+      return !(rec.requiresCandidateConfirmation || rec.changeType === 'CLARIFY_MISSING_FACT');
+    });
+
+    if (eligible.length === 0) {
+      setActionFeedback('Không có đề xuất tự động nào đủ điều kiện áp dụng hàng loạt.');
+      return;
+    }
+
     let workingDoc = editorDoc;
     let appliedCount = 0;
-    for (const rec of recommendations) {
-      const dec = decisionMap[rec.recommendationId];
-      if (dec?.status === 'REJECTED' || dec?.status === 'ACCEPTED' || dec?.status === 'EDITED') continue;
-      // Strictly skip any unconfirmed CLARIFY_MISSING_FACT items per BR-OPT-02
-      if (rec.requiresCandidateConfirmation || rec.changeType === 'CLARIFY_MISSING_FACT') continue;
+    const updatedDecisions: Record<string, RecommendationDecisionState> = {};
+    const BATCH_SIZE = 4;
 
-      try {
-        const res = await api.actOnRecommendation(cvId, rec.recommendationId, {
-          sessionType: mode === 'JOB' ? 'JOB_OPTIMIZATION' : 'GENERAL_ANALYSIS',
-          versionId: baseVersionId,
-          jobId,
-          optId: sessionId,
-          action: 'ACCEPT',
-          editedContent: rec.proposedContent,
-          candidateFactConfirmed: false
-        });
-        setDecisionMap((prev) => ({ ...prev, [rec.recommendationId]: res.decision }));
-        workingDoc = applyRecommendationClientSide(workingDoc, rec, rec.proposedContent);
-        appliedCount += 1;
-      } catch {
-        // continue batch
+    for (let i = 0; i < eligible.length; i += BATCH_SIZE) {
+      const chunk = eligible.slice(i, i + BATCH_SIZE);
+      const settled = await Promise.allSettled(
+        chunk.map((rec) =>
+          api
+            .actOnRecommendation(cvId, rec.recommendationId, {
+              sessionType: mode === 'JOB' ? 'JOB_OPTIMIZATION' : 'GENERAL_ANALYSIS',
+              versionId: baseVersionId,
+              jobId,
+              optId: sessionId,
+              action: 'ACCEPT',
+              editedContent: rec.proposedContent,
+              candidateFactConfirmed: false
+            })
+            .then((res) => ({ rec, res }))
+        )
+      );
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          const { rec, res } = item.value;
+          updatedDecisions[rec.recommendationId] = res.decision;
+          workingDoc = applyRecommendationClientSide(workingDoc, rec, rec.proposedContent);
+          appliedCount += 1;
+        }
       }
     }
-    setEditorDoc(workingDoc);
+
+    if (appliedCount > 0) {
+      isDirtyRef.current = true;
+      setDecisionMap((prev) => ({ ...prev, ...updatedDecisions }));
+      setEditorDoc(workingDoc);
+    }
     setActionFeedback(
       appliedCount > 0
         ? `Đã áp dụng ${appliedCount} đề xuất hợp lệ vào trình soạn thảo.`
@@ -536,7 +564,10 @@ export const CvImprovementWorkspace: React.FC<CvImprovementWorkspaceProps> = ({
               {editorDoc && (
                 <StructuredCvEditor
                   document={editorDoc}
-                  onChange={setEditorDoc}
+                  onChange={(nextDoc) => {
+                    isDirtyRef.current = true;
+                    setEditorDoc(nextDoc);
+                  }}
                   lastDraftSavedAt={lastDraftSavedAt}
                 />
               )}

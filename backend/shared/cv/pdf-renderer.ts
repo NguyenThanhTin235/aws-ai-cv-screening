@@ -2,20 +2,27 @@ import crypto from 'node:crypto';
 import type { StructuredCvDocument } from '../ai/cv-assistant-schema.js';
 import { redactPii } from '../ai/pii-redactor.js';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const pdfMakeModule = require('pdfmake/build/pdfmake.js');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const pdfFontsModule = require('pdfmake/build/vfs_fonts.js');
+let cachedPdfMake: { createPdf: (def: unknown) => { getBuffer: (cb: (buf: Uint8Array | Buffer) => void) => void } } | null = null;
 
-const pdfMake = (pdfMakeModule && pdfMakeModule.default) || pdfMakeModule;
-const vfs =
-  (pdfFontsModule && pdfFontsModule.pdfMake && pdfFontsModule.pdfMake.vfs) ||
-  (pdfFontsModule && pdfFontsModule.default && pdfFontsModule.default.pdfMake && pdfFontsModule.default.pdfMake.vfs) ||
-  (pdfFontsModule && pdfFontsModule.vfs) ||
-  pdfFontsModule;
+function getPdfMake() {
+  if (cachedPdfMake) return cachedPdfMake;
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const pdfMakeModule = require('pdfmake/build/pdfmake.js');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const pdfFontsModule = require('pdfmake/build/vfs_fonts.js');
 
-if (pdfMake && vfs) {
-  pdfMake.vfs = vfs;
+  const resolvedPdfMake = (pdfMakeModule && pdfMakeModule.default) || pdfMakeModule;
+  const vfs =
+    (pdfFontsModule && pdfFontsModule.pdfMake && pdfFontsModule.pdfMake.vfs) ||
+    (pdfFontsModule && pdfFontsModule.default && pdfFontsModule.default.pdfMake && pdfFontsModule.default.pdfMake.vfs) ||
+    (pdfFontsModule && pdfFontsModule.vfs) ||
+    pdfFontsModule;
+
+  if (resolvedPdfMake && vfs) {
+    resolvedPdfMake.vfs = vfs;
+  }
+  cachedPdfMake = resolvedPdfMake;
+  return resolvedPdfMake;
 }
 
 export interface RealCandidateIdentity {
@@ -283,7 +290,8 @@ export async function renderStructuredCvToPdfBuffer(
 
   const buffer = await new Promise<Buffer>((resolve, reject) => {
     try {
-      const pdfDoc = pdfMake.createPdf(docDefinition);
+      const pdfMakeInstance = getPdfMake();
+      const pdfDoc = pdfMakeInstance.createPdf(docDefinition);
       pdfDoc.getBuffer((result: Uint8Array | Buffer) => {
         resolve(Buffer.from(result));
       });

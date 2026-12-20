@@ -100,6 +100,7 @@ export class AuthAndEdgeStack extends cdk.Stack {
     });
 
     const backendDir = path.join(__dirname, '../../../backend');
+    const authLogRemovalPolicy = cdk.RemovalPolicy.RETAIN;
     const postConfirmationFn = new nodejs.NodejsFunction(this, 'PostConfirmationGroupAssignFn', {
       functionName: `${config.projectName}-${config.stage}-post-confirmation`,
       runtime: lambda.Runtime.NODEJS_20_X,
@@ -109,9 +110,13 @@ export class AuthAndEdgeStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/auth/post-confirmation/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
+      logGroup: new logs.LogGroup(this, 'PostConfirmationLogGroup', {
+        logGroupName: `/aws/lambda/${config.projectName}-${config.stage}-post-confirmation`,
+        retention: logs.RetentionDays.TWO_WEEKS,
+        removalPolicy: authLogRemovalPolicy
+      }),
       environment: { TABLE_NAME: props.mainTable?.tableName || '' },
-      bundling: { minify: true, sourceMap: false, target: 'node20' }
+      bundling: { minify: true, sourceMap: false, target: 'node20', externalModules: ['@aws-sdk/*'] }
     });
     // Cognito trigger cannot reference userPool.userPoolArn directly without creating a circular CFN dependency.
     postConfirmationFn.addToRolePolicy(new iam.PolicyStatement({
@@ -131,9 +136,13 @@ export class AuthAndEdgeStack extends cdk.Stack {
       entry: path.join(backendDir, 'functions/auth/pre-token-generation/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
-      logRetention: logs.RetentionDays.TWO_WEEKS,
+      logGroup: new logs.LogGroup(this, 'PreTokenGenerationLogGroup', {
+        logGroupName: `/aws/lambda/${config.projectName}-${config.stage}-pre-token-generation`,
+        retention: logs.RetentionDays.TWO_WEEKS,
+        removalPolicy: authLogRemovalPolicy
+      }),
       environment: { TABLE_NAME: props.mainTable?.tableName || '' },
-      bundling: { minify: true, sourceMap: false, target: 'node20' }
+      bundling: { minify: true, sourceMap: false, target: 'node20', externalModules: ['@aws-sdk/*'] }
     });
     if (props.mainTable) props.mainTable.grantReadWriteData(preTokenGenerationFn);
     if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(preTokenGenerationFn);

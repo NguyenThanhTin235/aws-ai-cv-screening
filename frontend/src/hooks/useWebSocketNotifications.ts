@@ -57,7 +57,12 @@ export function useWebSocketNotifications({ token, onEvent }: UseWebSocketOption
       ws.onmessage = (msg) => {
         try {
           const parsed = JSON.parse(String(msg.data)) as WsApplicationStatusEvent;
-          if (parsed && parsed.type === 'APPLICATION_AI_STATUS') {
+          if (
+            parsed &&
+            (parsed.type === 'APPLICATION_AI_STATUS' ||
+              parsed.type === 'NOTIFICATION_CREATED' ||
+              parsed.type === 'CV_AI_TASK_STATUS')
+          ) {
             onEventRef.current(parsed);
           }
         } catch {

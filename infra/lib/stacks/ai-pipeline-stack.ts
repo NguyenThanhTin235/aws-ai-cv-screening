@@ -54,16 +54,24 @@ export class AiPipelineStack extends cdk.Stack {
 
     const backendDir = path.join(__dirname, '../../../backend');
 
+    const logRemovalPolicy = cdk.RemovalPolicy.RETAIN;
+    const makeLambdaLogGroup = (idSuffix: string, fnName: string) =>
+      new logs.LogGroup(this, `${idSuffix}LogGroup`, {
+        logGroupName: `/aws/lambda/${config.projectName}-${config.stage}-${fnName}`,
+        retention: logs.RetentionDays.TWO_WEEKS,
+        removalPolicy: logRemovalPolicy
+      });
+
     const commonNodeProps: Partial<nodejs.NodejsFunctionProps> = {
       runtime: lambda.Runtime.NODEJS_20_X,
       architecture: lambda.Architecture.ARM_64,
       projectRoot: backendDir,
       depsLockFilePath: path.join(backendDir, 'package-lock.json'),
-      logRetention: logs.RetentionDays.TWO_WEEKS,
       bundling: {
         minify: true,
         sourceMap: false,
-        target: 'node20'
+        target: 'node20',
+        externalModules: ['@aws-sdk/*']
       }
     };
 
@@ -71,6 +79,7 @@ export class AiPipelineStack extends cdk.Stack {
     const wsConnectFn = new nodejs.NodejsFunction(this, 'WsConnectFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-ws-connect`,
+      logGroup: makeLambdaLogGroup('WsConnect', 'ws-connect'),
       entry: path.join(backendDir, 'functions/ws/connect/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
@@ -86,6 +95,7 @@ export class AiPipelineStack extends cdk.Stack {
     const wsDisconnectFn = new nodejs.NodejsFunction(this, 'WsDisconnectFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-ws-disconnect`,
+      logGroup: makeLambdaLogGroup('WsDisconnect', 'ws-disconnect'),
       entry: path.join(backendDir, 'functions/ws/disconnect/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
@@ -115,6 +125,7 @@ export class AiPipelineStack extends cdk.Stack {
     this.notifyFunction = new nodejs.NodejsFunction(this, 'WsNotifyFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-ws-notify`,
+      logGroup: makeLambdaLogGroup('WsNotify', 'ws-notify'),
       entry: path.join(backendDir, 'functions/ws/notify/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
@@ -131,6 +142,7 @@ export class AiPipelineStack extends cdk.Stack {
     const resolveFn = new nodejs.NodejsFunction(this, 'PipelineResolveFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-pipeline-resolve`,
+      logGroup: makeLambdaLogGroup('PipelineResolve', 'pipeline-resolve'),
       entry: path.join(backendDir, 'functions/pipeline/resolve/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
@@ -146,9 +158,11 @@ export class AiPipelineStack extends cdk.Stack {
     const extractFn = new nodejs.NodejsFunction(this, 'PipelineExtractFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-pipeline-extract`,
+      logGroup: makeLambdaLogGroup('PipelineExtract', 'pipeline-extract'),
       entry: path.join(backendDir, 'functions/pipeline/extract/index.ts'),
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,
+      reservedConcurrentExecutions: 10,
       environment: {
         STAGE: config.stage,
         TABLE_NAME: mainTable.tableName,
@@ -168,9 +182,11 @@ export class AiPipelineStack extends cdk.Stack {
     const scoreFn = new nodejs.NodejsFunction(this, 'PipelineScoreFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-pipeline-score`,
+      logGroup: makeLambdaLogGroup('PipelineScore', 'pipeline-score'),
       entry: path.join(backendDir, 'functions/pipeline/score/index.ts'),
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
+      reservedConcurrentExecutions: 10,
       environment: {
         STAGE: config.stage,
         TABLE_NAME: mainTable.tableName,
@@ -196,6 +212,7 @@ export class AiPipelineStack extends cdk.Stack {
     const persistFn = new nodejs.NodejsFunction(this, 'PipelinePersistFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-pipeline-persist`,
+      logGroup: makeLambdaLogGroup('PipelinePersist', 'pipeline-persist'),
       entry: path.join(backendDir, 'functions/pipeline/persist/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
@@ -209,6 +226,7 @@ export class AiPipelineStack extends cdk.Stack {
     const sendEmailFn = new nodejs.NodejsFunction(this, 'PipelineSendEmailFunction', {
       ...commonNodeProps,
       functionName: `${config.projectName}-${config.stage}-pipeline-send-email`,
+      logGroup: makeLambdaLogGroup('PipelineSendEmail', 'pipeline-send-email'),
       entry: path.join(backendDir, 'functions/pipeline/send-email/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
@@ -232,7 +250,10 @@ export class AiPipelineStack extends cdk.Stack {
     const doneSuccess = new sfn.Succeed(this, 'ScreeningCompleted');
     const doneManual = new sfn.Succeed(this, 'RoutedToManualReview');
     const alreadyProcessed = new sfn.Succeed(this, 'AlreadyProcessed');
-    const noApplication = new sfn.Succeed(this, 'NoApplicationFound');
+    const noApplication = new sfn.Fail(this, 'NoApplicationFound', {
+      error: 'ApplicationNotReadyError',
+      cause: 'Application record was not ready before ResolveAndLock retries exhausted'
+    });
 
     const persistFailed = new tasks.LambdaInvoke(this, 'MarkFailed', {
       lambdaFunction: persistFn,
@@ -247,7 +268,10 @@ export class AiPipelineStack extends cdk.Stack {
       payloadResponseOnly: true
     });
 
-    const persistFailedEarly = new sfn.Succeed(this, 'FailedBeforeAppResolved');
+    const persistFailedEarly = new sfn.Fail(this, 'FailedBeforeAppResolved', {
+      error: 'PipelinePreResolveError',
+      cause: 'ResolveAndLock failed before application context was resolved'
+    });
 
     const notifyFailed = new tasks.LambdaInvoke(this, 'NotifyFailed', {
       lambdaFunction: this.notifyFunction,
@@ -376,13 +400,26 @@ export class AiPipelineStack extends cdk.Stack {
         'pollCount.$': '$.pollCount'
       }),
       payloadResponseOnly: true
-    }).addCatch(persistFailed, { errors: ['States.ALL'], resultPath: '$.errorInfo' });
+    })
+      .addRetry({
+        errors: [
+          'Lambda.ServiceException',
+          'Lambda.AWSLambdaException',
+          'Lambda.TooManyRequestsException',
+          'ThrottlingException',
+          'ProvisionedThroughputExceededException'
+        ],
+        interval: cdk.Duration.seconds(2),
+        backoffRate: 2.0,
+        maxAttempts: 3
+      })
+      .addCatch(persistFailed, { errors: ['States.ALL'], resultPath: '$.errorInfo' });
 
     const checkTextractAndConfidence = new sfn.Choice(this, 'CheckConfidence')
       .when(
         sfn.Condition.and(
           sfn.Condition.stringEquals('$.textractStatus', 'IN_PROGRESS'),
-          sfn.Condition.numberLessThan('$.pollCount', 24)
+          sfn.Condition.numberLessThan('$.pollCount', 48)
         ),
         waitTextract
       )
@@ -419,7 +456,7 @@ export class AiPipelineStack extends cdk.Stack {
       .addRetry({
         interval: cdk.Duration.seconds(2),
         backoffRate: 2.0,
-        maxAttempts: 3
+        maxAttempts: 5
       })
       .addCatch(persistFailed, { errors: ['States.ALL'], resultPath: '$.errorInfo' });
 
@@ -483,6 +520,7 @@ export class AiPipelineStack extends cdk.Stack {
 
     // Grant State Machine execution role S3 + KMS access so StartDocumentTextDetection can read encrypted PDFs
     quarantineBucket.grantRead(this.stateMachine, 'quarantine/*');
+    quarantineBucket.grantRead(this.stateMachine, 'submitted-snapshots/*');
     encryptionKey.grantDecrypt(this.stateMachine);
 
     // 4. EventBridge Rule (GuardDuty Clean Scan -> SQS cvQueue)

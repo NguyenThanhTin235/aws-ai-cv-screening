@@ -229,6 +229,24 @@ export const CandidateJobMatchSchema = z
     {
       message: 'matchingScore must equal the exact sum of all 4 scoreBreakdown components'
     }
+  )
+  .refine(
+    (data) => {
+      if (data.matchingScore >= 80) return data.matchBand === 'STRONG_MATCH';
+      if (data.matchingScore >= 60) return data.matchBand === 'POTENTIAL_MATCH';
+      if (data.matchingScore >= 40) return data.matchBand === 'PARTIAL_MATCH';
+      return data.matchBand === 'LOW_MATCH';
+    },
+    {
+      message:
+        'matchBand must align with matchingScore thresholds (>=80 STRONG_MATCH, 60-79 POTENTIAL_MATCH, 40-59 PARTIAL_MATCH, <40 LOW_MATCH)'
+    }
+  )
+  .refine(
+    (data) => !data.unmetRequirements.some((req) => req.isMandatory) || data.matchingScore < 80,
+    {
+      message: 'matchingScore cannot be >= 80 when a mandatory requirement is unmet'
+    }
   );
 
 export type CandidateJobMatchResult = z.infer<typeof CandidateJobMatchSchema>;

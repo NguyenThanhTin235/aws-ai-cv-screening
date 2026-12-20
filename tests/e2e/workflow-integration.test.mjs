@@ -494,6 +494,7 @@ test('Journey 2: manual-review fallback is completed by recruiter with an immuta
       role: 'recruiter',
       userId: 'recruiter_1',
       companyId: 'company_1',
+      headers: { 'x-mock-company-role': 'company_owner' },
       pathParameters: { id: 'app_manual' },
       body: {
         rating: 5,

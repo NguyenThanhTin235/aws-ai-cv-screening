@@ -308,11 +308,21 @@
 }
 
 .jd-company-profile-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  align-items: start;
+  column-gap: 16px;
   padding: 8px 0;
   border-bottom: 1px dashed var(--color-surface-container-high);
+}
+
+.jd-company-profile-row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.jd-company-profile-row > :last-child {
+  text-align: right;
 }
 
 .jd-related-header {

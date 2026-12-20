@@ -2,8 +2,6 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { useNotifications } from '../context/NotificationContext';
-import { NotificationCenterPanel } from '../components/common/NotificationCenterPanel';
 import { AdminSkeleton } from '../components/admin/AdminSkeleton';
 const AdminOverview = lazy(() => import('./admin/AdminOverview').then((module) => ({ default: module.AdminOverview })));
 const TenantJobModeration = lazy(() => import('./admin/TenantJobModeration').then((module) => ({ default: module.TenantJobModeration })));
@@ -12,7 +10,11 @@ const SiteSettingsManager = lazy(() => import('./admin/SiteSettingsManager').the
 const AccountManager = lazy(() => import('./admin/AccountManager').then((module) => ({ default: module.AccountManager })));
 const RoleMatrixManager = lazy(() => import('./admin/RoleMatrixManager').then((module) => ({ default: module.RoleMatrixManager })));
 const AuditLogViewer = lazy(() => import('./admin/AuditLogViewer').then((module) => ({ default: module.AuditLogViewer })));
+const DsrComplianceManager = lazy(() => import('./admin/DsrComplianceManager').then((module) => ({ default: module.DsrComplianceManager })));
 const InfrastructureMonitor = lazy(() => import('./admin/InfrastructureMonitor').then((module) => ({ default: module.InfrastructureMonitor })));
+const DlqIncidentManager = lazy(() => import('./admin/DlqIncidentManager').then((module) => ({ default: module.DlqIncidentManager })));
+const FinOpsMonitor = lazy(() => import('./admin/FinOpsMonitor').then((module) => ({ default: module.FinOpsMonitor })));
+const SecurityCloudTrailMonitor = lazy(() => import('./admin/SecurityCloudTrailMonitor').then((module) => ({ default: module.SecurityCloudTrailMonitor })));
 import { Can } from '../components/common/Can';
 import '../styles/rbac.css';
 import '../styles/admin-portal.css';
@@ -28,17 +30,16 @@ const AccessDeniedCard: React.FC = () => (
 export const AdminDashboard: React.FC = () => {
   const { user, logout } = useAuth();
   const { config } = useSiteConfig();
-  const { unreadCount } = useNotifications();
   const navigate = useNavigate();
   const location = useLocation();
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isSidebarHidden, setIsSidebarHidden] = useState(() => typeof window !== 'undefined' && window.localStorage.getItem('cloudjob-admin-sidebar-hidden') === 'true');
   const [isModerationOpen, setIsModerationOpen] = useState(location.pathname.startsWith('/admin/moderation'));
   const [isSystemOpen, setIsSystemOpen] = useState(location.pathname.startsWith('/admin/settings') || location.pathname.startsWith('/admin/cms'));
-  const [isComplianceOpen, setIsComplianceOpen] = useState(['/admin/accounts', '/admin/roles', '/admin/audit-logs'].some((path) => location.pathname.startsWith(path)));
+  const [isComplianceOpen, setIsComplianceOpen] = useState(['/admin/accounts', '/admin/roles'].some((path) => location.pathname.startsWith(path)));
 
   useEffect(() => {
-    if (['/admin/accounts', '/admin/roles', '/admin/audit-logs'].some((path) => location.pathname.startsWith(path))) setIsComplianceOpen(true);
+    if (['/admin/accounts', '/admin/roles'].some((path) => location.pathname.startsWith(path))) setIsComplianceOpen(true);
     if (location.pathname.startsWith('/admin/moderation')) setIsModerationOpen(true);
     if (location.pathname.startsWith('/admin/settings') || location.pathname.startsWith('/admin/cms')) setIsSystemOpen(true);
   }, [location.pathname]);
@@ -56,13 +57,17 @@ export const AdminDashboard: React.FC = () => {
   const routeLabels: Record<string, string> = {
     '/admin': 'Tổng quan', '/admin/accounts': 'Tài khoản quản trị', '/admin/roles': 'Ma trận vai trò',
     '/admin/audit-logs': 'Nhật ký kiểm toán',
+    '/admin/dsr': 'Tuân thủ dữ liệu DSR',
     '/admin/monitoring/infrastructure': monitoringTab === 'alerts' ? 'Cảnh báo và sự cố' : monitoringTab === 'ai-pipeline' ? 'AI Pipeline' : 'Hạ tầng AWS',
+    '/admin/monitoring/incidents': 'Sự cố và DLQ',
+    '/admin/monitoring/finops': 'Chi phí FinOps',
+    '/admin/monitoring/security': 'Bảo mật CloudTrail',
     '/admin/moderation': isCompaniesTab ? 'Doanh nghiệp' : 'Tin tuyển dụng', '/admin/cms': 'Cấu hình trang tĩnh',
-    '/admin/settings': 'Cấu hình website', '/admin/notifications': 'Thông báo hệ thống'
+    '/admin/settings': 'Cấu hình website'
   };
   const currentLabel = routeLabels[location.pathname] || 'Quản trị';
   const contextGroup = location.pathname.startsWith('/admin/monitoring') ? 'Giám sát hệ thống' :
-    ['/admin/accounts', '/admin/roles', '/admin/audit-logs'].some((path) => location.pathname.startsWith(path)) ? 'Quản trị và tuân thủ' :
+    ['/admin/accounts', '/admin/roles', '/admin/audit-logs', '/admin/dsr'].some((path) => location.pathname.startsWith(path)) ? 'Quản trị và tuân thủ' :
     location.pathname.startsWith('/admin/moderation') ? 'Kiểm duyệt nội dung' :
     location.pathname.startsWith('/admin/settings') || location.pathname.startsWith('/admin/cms') ? 'Cấu hình hệ thống' : 'Quản trị';
 
@@ -118,46 +123,22 @@ export const AdminDashboard: React.FC = () => {
             <span>Tổng quan hệ thống</span>
           </NavLink>
 
-          <NavLink
-            to="/admin/notifications"
-            onClick={() => setIsMobileOpen(false)}
-            className={({ isActive }) => `ad-side-link ${isActive ? 'active' : ''}`}
-            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-          >
-            <span>Thông báo hệ thống</span>
-            {unreadCount > 0 && (
-              <span
-                style={{
-                  backgroundColor: 'var(--color-error, #dc2626)',
-                  color: '#ffffff',
-                  borderRadius: '999px',
-                  padding: '1px 7px',
-                  fontSize: '11px',
-                  fontWeight: 700
-                }}
-              >
-                {unreadCount}
-              </span>
-            )}
-          </NavLink>
-
-          <Can permission="monitoring:read">
+          <Can anyOf={['monitoring:read', 'monitoring:incidents_manage', 'monitoring:finops_read', 'monitoring:security_read', 'ops:dlq', 'audit:read']}>
             <NavLink
               to="/admin/monitoring/infrastructure"
               onClick={() => setIsMobileOpen(false)}
-              className={({ isActive }) => `ad-side-link ${isActive || location.pathname.startsWith('/admin/monitoring') ? 'active' : ''}`}
+              className={({ isActive }) => `ad-side-link ${isActive ? 'active' : ''}`}
             >
-              <span>Giám sát hệ thống</span>
+              <span>Hạ tầng và AI Pipeline</span>
             </NavLink>
           </Can>
 
-          <Can anyOf={['accounts:read', 'accounts:create_admin', 'roles:read', 'audit:read']}>
+          <Can anyOf={['accounts:read', 'accounts:create_admin', 'roles:read']}>
             <div>
               <button type="button" className="ad-side-group-btn" aria-expanded={isComplianceOpen} onClick={() => setIsComplianceOpen((previous) => !previous)}><span>Quản trị và tuân thủ</span><span>{isComplianceOpen ? 'Thu gọn' : 'Mở rộng'}</span></button>
               {isComplianceOpen && <div className="ad-side-sublist">
                 <Can anyOf={['accounts:read', 'accounts:create_admin']}><NavLink to="/admin/accounts" onClick={() => setIsMobileOpen(false)} className={({ isActive }) => `ad-side-sublink ${isActive ? 'active' : ''}`}>Tài khoản quản trị</NavLink></Can>
                 <Can permission="roles:read"><NavLink to="/admin/roles" onClick={() => setIsMobileOpen(false)} className={({ isActive }) => `ad-side-sublink ${isActive ? 'active' : ''}`}>Ma trận vai trò</NavLink></Can>
-                <Can permission="audit:read"><NavLink to="/admin/audit-logs" onClick={() => setIsMobileOpen(false)} className={({ isActive }) => `ad-side-sublink ${isActive ? 'active' : ''}`}>Nhật ký kiểm toán</NavLink></Can>
               </div>}
             </div>
           </Can>
@@ -267,15 +248,18 @@ export const AdminDashboard: React.FC = () => {
             <Route path="accounts" element={<Can anyOf={['accounts:read', 'accounts:create_admin']} fallback={<AccessDeniedCard />}><AccountManager /></Can>} />
             <Route path="roles" element={<Can permission="roles:read" fallback={<AccessDeniedCard />}><RoleMatrixManager /></Can>} />
             <Route path="audit-logs" element={<Can permission="audit:read" fallback={<AccessDeniedCard />}><AuditLogViewer /></Can>} />
-            <Route path="dsr" element={<Navigate to="/admin" replace />} />
+            <Route path="dsr" element={<Can anyOf={['dsr:read', 'audit:read']} fallback={<AccessDeniedCard />}><DsrComplianceManager /></Can>} />
             <Route path="monitoring" element={<Navigate to="/admin/monitoring/infrastructure" replace />} />
             <Route path="monitoring/infrastructure" element={<Can permission="monitoring:read" fallback={<AccessDeniedCard />}><InfrastructureMonitor /></Can>} />
+            <Route path="monitoring/incidents" element={<Can anyOf={['monitoring:incidents_manage', 'ops:dlq', 'monitoring:read']} fallback={<AccessDeniedCard />}><DlqIncidentManager /></Can>} />
+            <Route path="monitoring/finops" element={<Can anyOf={['monitoring:finops_read', 'monitoring:read']} fallback={<AccessDeniedCard />}><FinOpsMonitor /></Can>} />
+            <Route path="monitoring/security" element={<Can anyOf={['monitoring:security_read', 'audit:read']} fallback={<AccessDeniedCard />}><SecurityCloudTrailMonitor /></Can>} />
             <Route path="monitoring/alerts" element={<Navigate to="/admin/monitoring/infrastructure?tab=alerts" replace />} />
             <Route path="monitoring/ai-pipeline" element={<Navigate to="/admin/monitoring/infrastructure?tab=ai-pipeline" replace />} />
             <Route path="moderation" element={<TenantJobModeration />} />
             <Route path="cms" element={<StaticPagesManager />} />
             <Route path="settings" element={<SiteSettingsManager />} />
-            <Route path="notifications" element={<NotificationCenterPanel title="Thông báo hệ thống" subtitle="Theo dõi toàn bộ thông báo vận hành, kiểm duyệt và bảo mật của hệ thống" hidePreferences hideHeader />} />
+            <Route path="notifications" element={<Navigate to="/admin" replace />} />
           </Routes>
         </Suspense>
       </main>

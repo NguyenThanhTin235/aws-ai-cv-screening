@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import './styles/tokens.css';
 import { AuthProvider } from './context/AuthContext';
@@ -11,23 +11,29 @@ import { NotificationDetailModal } from './components/common/NotificationDetailM
 import { ProtectedRoute } from './components/common/ProtectedRoute';
 import { ScrollToTop } from './components/common/ScrollToTop';
 
-import { JobBoard } from './pages/JobBoard';
-import { JobDetail } from './pages/JobDetail';
-import { Login } from './pages/Login';
-import { Register } from './pages/Register';
-import { OtpVerification } from './pages/OtpVerification';
-import { ForgotPassword } from './pages/ForgotPassword';
-import { RecruiterRegister } from './pages/RecruiterRegister';
-import { RecruiterLanding } from './pages/RecruiterLanding';
-import { CandidateDashboard } from './pages/CandidateDashboard';
-import { RecruiterDashboard } from './pages/RecruiterDashboard';
-import { AdminDashboard } from './pages/AdminDashboard';
-import { PrivacyPolicy } from './pages/PrivacyPolicy';
-import { TermsOfService } from './pages/TermsOfService';
-import { AuthCallback } from './pages/AuthCallback';
-import { ContactPage } from './pages/ContactPage';
-import { ArticlesPage } from './pages/ArticlesPage';
-import { MaintenancePage } from './pages/MaintenancePage';
+const JobBoard = React.lazy(() => import('./pages/JobBoard').then((m) => ({ default: m.JobBoard })));
+const JobDetail = React.lazy(() => import('./pages/JobDetail').then((m) => ({ default: m.JobDetail })));
+const Login = React.lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })));
+const Register = React.lazy(() => import('./pages/Register').then((m) => ({ default: m.Register })));
+const OtpVerification = React.lazy(() => import('./pages/OtpVerification').then((m) => ({ default: m.OtpVerification })));
+const ForgotPassword = React.lazy(() => import('./pages/ForgotPassword').then((m) => ({ default: m.ForgotPassword })));
+const RecruiterRegister = React.lazy(() => import('./pages/RecruiterRegister').then((m) => ({ default: m.RecruiterRegister })));
+const RecruiterLanding = React.lazy(() => import('./pages/RecruiterLanding').then((m) => ({ default: m.RecruiterLanding })));
+const CandidateDashboard = React.lazy(() => import('./pages/CandidateDashboard').then((m) => ({ default: m.CandidateDashboard })));
+const RecruiterDashboard = React.lazy(() => import('./pages/RecruiterDashboard').then((m) => ({ default: m.RecruiterDashboard })));
+const AdminDashboard = React.lazy(() => import('./pages/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
+const PrivacyPolicy = React.lazy(() => import('./pages/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicy })));
+const TermsOfService = React.lazy(() => import('./pages/TermsOfService').then((m) => ({ default: m.TermsOfService })));
+const AuthCallback = React.lazy(() => import('./pages/AuthCallback').then((m) => ({ default: m.AuthCallback })));
+const ContactPage = React.lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })));
+const ArticlesPage = React.lazy(() => import('./pages/ArticlesPage').then((m) => ({ default: m.ArticlesPage })));
+const MaintenancePage = React.lazy(() => import('./pages/MaintenancePage').then((m) => ({ default: m.MaintenancePage })));
+
+const PageLoaderFallback = (
+  <div style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted, #64748b)' }}>
+    Đang tải...
+  </div>
+);
 
 const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
@@ -47,7 +53,11 @@ const LayoutWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     location.pathname === '/auth/callback';
 
   if (config.maintenance.enabled && !isMaintenanceExempt) {
-    return <MaintenancePage maintenance={config.maintenance} />;
+    return (
+      <Suspense fallback={PageLoaderFallback}>
+        <MaintenancePage maintenance={config.maintenance} />
+      </Suspense>
+    );
   }
 
   if (isAuthPage || isAdminPage) {
@@ -72,6 +82,7 @@ export const App: React.FC = () => {
           <NotificationProvider>
           <ScrollToTop />
           <LayoutWrapper>
+            <Suspense fallback={PageLoaderFallback}>
             <Routes>
               {/* Public Routes */}
               <Route path="/" element={<JobBoard />} />
@@ -125,6 +136,7 @@ export const App: React.FC = () => {
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+            </Suspense>
         </LayoutWrapper>
         <NotificationDetailModal />
         </NotificationProvider>

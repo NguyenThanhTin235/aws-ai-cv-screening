@@ -78,6 +78,20 @@ function normalizeToken(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function corpusContainsToken(corpusLower: string, token: string, isMetric = false): boolean {
+  const norm = normalizeToken(token);
+  if (!norm) return true;
+  const escaped = escapeRegExp(norm).replace(/\s+/g, '\\s+');
+  const pattern = isMetric
+    ? new RegExp(`(?<![a-z0-9.,])${escaped}(?![a-z0-9%])`, 'i')
+    : new RegExp(`(?<![a-z0-9_+#.])${escaped}(?![a-z0-9_+#.])`, 'i');
+  return pattern.test(corpusLower);
+}
+
 /**
  * Deterministic post-LLM anti-hallucination validator.
  * Flags or downgrades any proposal introducing metrics or technical skills absent from sourceDoc.
@@ -109,7 +123,7 @@ export function validateAndSanitizeRecommendations(
     const strippedProposed = next.proposedContent.replace(PLACEHOLDER_REGEX, ' ');
     const proposedMetrics = strippedProposed.match(METRIC_REGEX) || [];
     const inventedMetrics = proposedMetrics.filter(
-      (m) => !corpusLower.includes(normalizeToken(m))
+      (m) => !corpusContainsToken(corpusLower, m, true)
     );
     if (inventedMetrics.length > 0) {
       next.changeType = 'CLARIFY_MISSING_FACT';
@@ -122,7 +136,7 @@ export function validateAndSanitizeRecommendations(
     // 4. Detect newly introduced technical entities absent from sourceDoc
     const proposedTechs = strippedProposed.match(TECH_ENTITY_REGEX) || [];
     const unverifiedTechs = proposedTechs.filter(
-      (t) => !corpusLower.includes(normalizeToken(t))
+      (t) => !corpusContainsToken(corpusLower, t, false)
     );
     if (unverifiedTechs.length > 0) {
       next.changeType = 'CLARIFY_MISSING_FACT';

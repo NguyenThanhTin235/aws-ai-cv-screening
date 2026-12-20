@@ -73,15 +73,24 @@ export function extractPureJson(raw: string): string {
   return trimmed;
 }
 
+const bedrockClientCache = new Map<string, BedrockRuntimeClient>();
+
 function getDefaultClient(region?: string): BedrockRuntimeClient {
-  return new BedrockRuntimeClient({
-    region: region || process.env.AWS_REGION || 'us-east-1',
-    maxAttempts: 4,
-    retryMode: 'adaptive'
-  });
+  const resolvedRegion = region || process.env.AWS_REGION || 'us-east-1';
+  let client = bedrockClientCache.get(resolvedRegion);
+  if (!client) {
+    client = new BedrockRuntimeClient({
+      region: resolvedRegion,
+      maxAttempts: 4,
+      retryMode: 'adaptive'
+    });
+    bedrockClientCache.set(resolvedRegion, client);
+  }
+  return client;
 }
 
 interface ConverseResponseLike {
+  stopReason?: string;
   output?: {
     message?: {
       content?: Array<{ text?: string }>;
@@ -95,6 +104,9 @@ interface ConverseResponseLike {
 }
 
 function extractTextAndUsage(res: ConverseResponseLike): { text: string; usage: BedrockUsage } {
+  if (res.stopReason === 'max_tokens') {
+    console.warn('[bedrock-client] Converse response truncated with stopReason=max_tokens.');
+  }
   const blocks = res.output?.message?.content || [];
   const text = blocks.map((b) => b.text || '').join('\n').trim();
   const usage: BedrockUsage = {
@@ -214,39 +226,22 @@ function parseAndValidateEvaluation(
 }
 
 export async function rediscoverTalent(params: ScoreCvParams): Promise<RediscoveryOutput> {
-  const modelId = params.modelId || DEFAULT_BEDROCK_MODEL_ID;
-  const systemPrompt = params.systemPrompt || REDISCOVERY_SYSTEM_PROMPT;
-  const client = params.client || getDefaultClient(params.region);
-  const startedAt = Date.now();
-
-  const res = (await client.send(
-    new ConverseCommand({
-      modelId,
-      system: [{ text: systemPrompt }],
-      messages: [{ role: 'user', content: [{ text: params.userPrompt }] }],
-      inferenceConfig: {
-        maxTokens: 3000,
-        temperature: 0.1
-      }
-    })
-  )) as ConverseResponseLike;
-
-  const { text, usage } = extractTextAndUsage(res);
-  const jsonStr = extractPureJson(text);
-  const parsed = JSON.parse(jsonStr);
-  const validated = TalentRediscoverySchema.safeParse(parsed);
-  if (!validated.success) {
-    throw new InvalidAiOutputError(
-      `Talent rediscovery JSON invalid: ${validated.error.issues.map((i) => i.message).join('; ')}`,
-      text
-    );
-  }
+  const out = await invokeStructuredBedrock({
+    systemPrompt: params.systemPrompt || REDISCOVERY_SYSTEM_PROMPT,
+    userPrompt: params.userPrompt,
+    schema: TalentRediscoverySchema,
+    maxTokens: 3000,
+    temperature: 0.1,
+    modelId: params.modelId,
+    region: params.region,
+    client: params.client
+  });
 
   return {
-    result: validated.data,
-    modelId,
-    usage,
-    latencyMs: Date.now() - startedAt
+    result: out.data,
+    modelId: out.modelId,
+    usage: out.usage,
+    latencyMs: out.latencyMs
   };
 }
 

@@ -42,10 +42,13 @@ export async function buildGoogleOAuthUrl(): Promise<string> {
   const redirectUri = `${window.location.origin}/auth/callback`;
 
   const verifier = generateRandomString(64);
+  const state = generateRandomString(32);
   const challenge = await generateCodeChallenge(verifier);
 
   sessionStorage.setItem('cognito_pkce_verifier', verifier);
   localStorage.setItem('cognito_pkce_verifier', verifier);
+  sessionStorage.setItem('cognito_oauth_state', state);
+  localStorage.setItem('cognito_oauth_state', state);
 
   const params = new URLSearchParams({
     response_type: 'code',
@@ -53,6 +56,7 @@ export async function buildGoogleOAuthUrl(): Promise<string> {
     redirect_uri: redirectUri,
     identity_provider: 'Google',
     scope: 'email openid profile',
+    state,
     code_challenge: challenge,
     code_challenge_method: 'S256'
   });

@@ -13,6 +13,47 @@ export interface ErrorDetail {
   issue: string;
 }
 
+let activeRequestOrigin: string | undefined;
+
+export function setRequestOrigin(origin?: string): void {
+  activeRequestOrigin = origin ? origin.trim() : undefined;
+}
+
+export function setRequestOriginFromEvent(event?: { headers?: Record<string, string | undefined> }): void {
+  const h = event?.headers;
+  setRequestOrigin(h?.origin || h?.Origin);
+}
+
+export function resolveCorsOrigin(requestOrigin?: string): string {
+  const rawList = process.env.CORS_ALLOWED_ORIGINS || '';
+  const allowedOrigins = rawList
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const candidateOrigin = requestOrigin || activeRequestOrigin;
+  if (allowedOrigins.length > 0) {
+    if (allowedOrigins.includes('*')) return '*';
+    if (candidateOrigin && allowedOrigins.includes(candidateOrigin)) {
+      return candidateOrigin;
+    }
+    return allowedOrigins[0];
+  }
+  return process.env.CORS_ALLOW_ORIGIN || '*';
+}
+
+export function buildCorsHeaders(requestOrigin?: string): Record<string, string> {
+  const allowOrigin = resolveCorsOrigin(requestOrigin);
+  return {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': allowOrigin,
+    ...(allowOrigin !== '*' ? { Vary: 'Origin' } : {}),
+    'Access-Control-Allow-Headers':
+      'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
+  };
+}
+
 export const CORS_HEADERS = {
   'Content-Type': 'application/json',
   'Access-Control-Allow-Origin': process.env.CORS_ALLOW_ORIGIN || '*',
@@ -40,7 +81,7 @@ export function successResponse<T>(
 
   return {
     statusCode,
-    headers: CORS_HEADERS,
+    headers: buildCorsHeaders(),
     body: JSON.stringify(body)
   };
 }
@@ -67,7 +108,7 @@ export function errorResponse(
 
   return {
     statusCode,
-    headers: CORS_HEADERS,
+    headers: buildCorsHeaders(),
     body: JSON.stringify(body)
   };
 }

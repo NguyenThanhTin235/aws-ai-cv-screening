@@ -1,13 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { NotificationCenterPanel } from '../components/common/NotificationCenterPanel';
-import { CompanyTeamManager } from './recruiter/CompanyTeamManager';
 import '../styles/rbac.css';
 import { api } from '../services/api';
-import { CandidateLeaderboard } from './recruiter/CandidateLeaderboard';
-import { SideBySideReview } from './recruiter/SideBySideReview';
-import { TalentPoolAnalytics } from './recruiter/TalentPoolAnalytics';
 import {
   formatJobStatus,
   formatModerationStatus,
@@ -15,6 +10,22 @@ import {
   formatWorkplaceType
 } from '../utils/viLabels';
 import '../styles/recruiter-review.css';
+
+const NotificationCenterPanel = React.lazy(() =>
+  import('../components/common/NotificationCenterPanel').then((m) => ({ default: m.NotificationCenterPanel }))
+);
+const CompanyTeamManager = React.lazy(() =>
+  import('./recruiter/CompanyTeamManager').then((m) => ({ default: m.CompanyTeamManager }))
+);
+const CandidateLeaderboard = React.lazy(() =>
+  import('./recruiter/CandidateLeaderboard').then((m) => ({ default: m.CandidateLeaderboard }))
+);
+const SideBySideReview = React.lazy(() =>
+  import('./recruiter/SideBySideReview').then((m) => ({ default: m.SideBySideReview }))
+);
+const TalentPoolAnalytics = React.lazy(() =>
+  import('./recruiter/TalentPoolAnalytics').then((m) => ({ default: m.TalentPoolAnalytics }))
+);
 
 interface CompanyJobSummary {
   id: string;
@@ -79,7 +90,8 @@ const DEFAULT_FORM: JobFormState = {
 };
 
 const RecruiterOverview: React.FC = () => {
-  const { user } = useAuth();
+  const { user, ensureCompanyAssociation } = useAuth();
+  const [companyNameForSetup, setCompanyNameForSetup] = useState(user?.companyName || '');
   const [searchParams, setSearchParams] = useSearchParams();
   const [jobs, setJobs] = useState<CompanyJobSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,6 +107,12 @@ const RecruiterOverview: React.FC = () => {
   const [savingJob, setSavingJob] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState<JobFormState>(DEFAULT_FORM);
+
+  useEffect(() => {
+    if (!companyNameForSetup && user?.companyName) {
+      setCompanyNameForSetup(user.companyName);
+    }
+  }, [companyNameForSetup, user?.companyName]);
 
   useEffect(() => {
     if (searchParams.get('create') === '1') {
@@ -170,37 +188,44 @@ const RecruiterOverview: React.FC = () => {
     setFormError(null);
     setNotice(null);
 
-    const payload = {
-      title: form.title.trim(),
-      companyId: user?.companyId,
-      companyName: user?.companyName || 'Doanh nghiệp đối tác',
-      level: form.level,
-      workplaceType: form.workplaceType,
-      location: form.location.trim(),
-      salary: form.salary.trim(),
-      experience: form.experience.trim(),
-      skills: form.skillsText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      description: form.description.trim(),
-      requirements: form.requirementsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      benefits: form.benefitsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      rubricWeights: {
-        skills: form.rubricSkills,
-        experience: form.rubricExperience,
-        education: form.rubricEducation,
-        culture: form.rubricCulture
-      }
-    };
-
     try {
+      const companyProfile = user?.companyId
+        ? user
+        : await ensureCompanyAssociation(companyNameForSetup || user?.companyName || '');
+      if (!companyProfile.companyId) {
+        throw new Error('Tài khoản nhà tuyển dụng chưa được liên kết với doanh nghiệp.');
+      }
+
+      const payload = {
+        title: form.title.trim(),
+        companyId: companyProfile.companyId,
+        companyName: companyProfile.companyName || 'Doanh nghiệp đối tác',
+        level: form.level,
+        workplaceType: form.workplaceType,
+        location: form.location.trim(),
+        salary: form.salary.trim(),
+        experience: form.experience.trim(),
+        skills: form.skillsText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        description: form.description.trim(),
+        requirements: form.requirementsText
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        benefits: form.benefitsText
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        rubricWeights: {
+          skills: form.rubricSkills,
+          experience: form.rubricExperience,
+          education: form.rubricEducation,
+          culture: form.rubricCulture
+        }
+      };
+
       if (form.editingId) {
         await api.updateJob(form.editingId, payload);
         setNotice(`Đã cập nhật tin tuyển dụng: ${payload.title}. Tin đã chuyển sang trạng thái Chờ duyệt để quản trị viên xét duyệt lại.`);
@@ -528,6 +553,24 @@ const RecruiterOverview: React.FC = () => {
             )}
 
             <form onSubmit={handleSaveJob}>
+              {!user?.companyId && (
+                <div className="rc-form-group">
+                  <label htmlFor="company-name-setup">Tên doanh nghiệp</label>
+                  <input
+                    id="company-name-setup"
+                    type="text"
+                    required
+                    className="rc-input"
+                    value={companyNameForSetup}
+                    onChange={(e) => {
+                      setCompanyNameForSetup(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="Nhập tên doanh nghiệp của anh"
+                  />
+                  <small>Tài khoản chưa liên kết doanh nghiệp. Thông tin này sẽ được dùng để tạo hồ sơ doanh nghiệp và tiếp tục đăng tin.</small>
+                </div>
+              )}
               <div className="rc-form-group">
                 <label>Tiêu đề vị trí tuyển dụng</label>
                 <input
@@ -790,9 +833,6 @@ export const RecruiterDashboard: React.FC = () => {
           >
             Phân tích Skill Gap
           </NavLink>
-          <NavLink to="/recruiter/team" className={`rc2-tab-link ${location.pathname.startsWith('/recruiter/team') ? 'active' : ''}`}>
-            Đội ngũ doanh nghiệp
-          </NavLink>
           <button
             type="button"
             onClick={() => navigate('/recruiter?create=1')}
@@ -813,6 +853,7 @@ export const RecruiterDashboard: React.FC = () => {
         </nav>
 
         <main>
+          <Suspense fallback={<div style={{ padding: '24px', color: 'var(--color-outline)' }}>Đang tải dữ liệu...</div>}>
           <Routes>
             <Route index element={<RecruiterOverview />} />
             <Route path="jobs/:jobId/leaderboard" element={<CandidateLeaderboard />} />
@@ -822,6 +863,7 @@ export const RecruiterDashboard: React.FC = () => {
             <Route path="team" element={hasPermission('company_members:read') || !user?.companyId ? <CompanyTeamManager /> : <p className="rbac-page">Bạn không có quyền xem đội ngũ doanh nghiệp.</p>} />
             <Route path="notifications" element={<NotificationCenterPanel title="Thông báo tuyển dụng" />} />
           </Routes>
+          </Suspense>
         </main>
       </div>
     </div>

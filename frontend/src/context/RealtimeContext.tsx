@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useRef } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useRef } from 'react';
 import { useAuth } from './AuthContext';
 import {
   useWebSocketNotifications,
@@ -41,8 +41,10 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, []);
 
+  const value = useMemo(() => ({ connectionStatus, subscribe }), [connectionStatus, subscribe]);
+
   return (
-    <RealtimeContext.Provider value={{ connectionStatus, subscribe }}>
+    <RealtimeContext.Provider value={value}>
       {children}
     </RealtimeContext.Provider>
   );

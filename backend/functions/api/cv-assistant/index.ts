@@ -1,9 +1,10 @@
-import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
+import type { APIGatewayProxyEvent, APIGatewayProxyResult, SQSBatchResponse, SQSEvent } from 'aws-lambda';
 import {
   GetObjectCommand,
   PutObjectCommand,
   S3Client
 } from '@aws-sdk/client-s3';
+import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   DetectDocumentTextCommand,
@@ -13,6 +14,7 @@ import {
 } from '@aws-sdk/client-textract';
 import { ApiGatewayManagementApiClient, PostToConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import {
+  DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -22,8 +24,8 @@ import {
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import {
-  requireAuth,
-  assertRole,
+  requireActiveAuth,
+  assertPermission,
   assertCandidateOwnership,
   AuthError
 } from '../../../shared/tenant-guard.js';
@@ -73,12 +75,17 @@ const WS_API_ENDPOINT = process.env.WS_API_ENDPOINT || '';
 
 const defaultS3 = new S3Client({ region });
 const defaultTextract = new TextractClient({ region });
+const defaultSqs = new SQSClient({ region });
+const CV_ANALYSIS_QUEUE_URL = process.env.CV_ANALYSIS_QUEUE_URL || '';
+const CV_ANALYSIS_MAX_RECEIVE_COUNT = 3;
 
 export interface CvAssistantDeps {
   docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
   s3Client?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
   textractClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
   bedrockClient?: { send: (cmd: unknown) => Promise<unknown> };
+  sqsClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  analysisQueueUrl?: string;
   tableName?: string;
   bucketName?: string;
   presignUrlFn?: (client: unknown, cmd: unknown, opts: { expiresIn: number }) => Promise<string>;
@@ -99,7 +106,31 @@ class QuotaExceededError extends Error {
   }
 }
 
-async function checkAndConsumeAiQuota(
+async function assertAiQuotaAvailable(
+  ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
+  tableName: string,
+  userId: string,
+  quotaType: QuotaType
+): Promise<void> {
+  const limit = DAILY_QUOTA_LIMITS[quotaType];
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const field = `${quotaType.toLowerCase()}Count`;
+
+  const res = await ddb.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `USER#${userId}`, SK: `AI_QUOTA#${dayKey}` }
+    })
+  );
+  const used = Number((res.Item as Record<string, unknown> | undefined)?.[field] || 0);
+  if (used >= limit) {
+    throw new QuotaExceededError(
+      `Bạn đã đạt giới hạn ${limit} lượt ${quotaType} trong ngày hôm nay (BR-AI-01). Vui lòng thử lại vào ngày mai.`
+    );
+  }
+}
+
+async function consumeAiQuota(
   ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
   tableName: string,
   userId: string,
@@ -139,6 +170,22 @@ async function checkAndConsumeAiQuota(
   }
 }
 
+const wsClientCache = new Map<string, ApiGatewayManagementApiClient>();
+
+function getWsClient(endpoint: string): ApiGatewayManagementApiClient {
+  let client = wsClientCache.get(endpoint);
+  if (!client) {
+    client = new ApiGatewayManagementApiClient({ endpoint });
+    wsClientCache.set(endpoint, client);
+  }
+  return client;
+}
+
+function isGoneWsError(err: unknown): boolean {
+  const e = err as { name?: string; statusCode?: number; $metadata?: { httpStatusCode?: number } };
+  return e?.name === 'GoneException' || e?.statusCode === 410 || e?.$metadata?.httpStatusCode === 410;
+}
+
 async function pushCvTaskWsEvent(
   ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
   tableName: string,
@@ -147,7 +194,7 @@ async function pushCvTaskWsEvent(
 ) {
   if (!WS_API_ENDPOINT) return;
   try {
-    const wsClient = new ApiGatewayManagementApiClient({ endpoint: WS_API_ENDPOINT });
+    const wsClient = getWsClient(WS_API_ENDPOINT);
     const res = await ddb.send(
       new QueryCommand({
         TableName: tableName,
@@ -170,7 +217,14 @@ async function pushCvTaskWsEvent(
     );
     await Promise.all(
       conns.map((cid) =>
-        wsClient.send(new PostToConnectionCommand({ ConnectionId: cid, Data: data })).catch(() => undefined)
+        wsClient.send(new PostToConnectionCommand({ ConnectionId: cid, Data: data })).catch(async (err: unknown) => {
+          if (isGoneWsError(err)) {
+            await Promise.allSettled([
+              ddb.send(new DeleteCommand({ TableName: tableName, Key: { PK: `WSCONN#${cid}`, SK: 'METADATA' } })),
+              ddb.send(new DeleteCommand({ TableName: tableName, Key: { PK: `WSCONN_COMP#${cid}`, SK: 'METADATA' } }))
+            ]);
+          }
+        })
       )
     );
   } catch {
@@ -239,8 +293,22 @@ async function extractTextFromPdfS3(
       const pollRes = await textract.send(new GetDocumentTextDetectionCommand({ JobId: jobId }));
       const status = String(pollRes.JobStatus || '');
       if (status === 'SUCCEEDED') {
-        const blocks = Array.isArray(pollRes.Blocks) ? (pollRes.Blocks as TextractBlockLike[]) : [];
-        const agg = aggregateLines(blocks);
+        const allBlocks: TextractBlockLike[] = Array.isArray(pollRes.Blocks)
+          ? [...(pollRes.Blocks as TextractBlockLike[])]
+          : [];
+        let nextToken = typeof pollRes.NextToken === 'string' ? pollRes.NextToken : undefined;
+        let pageReads = 0;
+        while (nextToken && pageReads < 20) {
+          pageReads += 1;
+          const nextPage = await textract.send(
+            new GetDocumentTextDetectionCommand({ JobId: jobId, NextToken: nextToken })
+          );
+          if (Array.isArray(nextPage.Blocks)) {
+            allBlocks.push(...(nextPage.Blocks as TextractBlockLike[]));
+          }
+          nextToken = typeof nextPage.NextToken === 'string' ? nextPage.NextToken : undefined;
+        }
+        const agg = aggregateLines(allBlocks);
         return { text: agg.text, avgConfidence: agg.avgConfidence };
       }
       if (status === 'FAILED') {
@@ -302,7 +370,7 @@ async function ensureCvVersionStructured(
   let cvItem = cvRes.Item as Record<string, unknown> | undefined;
   let versionItem = verRes.Item as Record<string, unknown> | undefined;
 
-  if (!cvItem && userRole !== 'admin') {
+  if (!cvItem && userRole !== 'super_admin') {
     // Check if CV exists under another owner to return 403 rather than 404
     if (versionItem && versionItem.userId && versionItem.userId !== userId) {
       throw new AuthError('Bạn không có quyền truy cập hồ sơ CV của người dùng khác.', 403, 'FORBIDDEN');
@@ -310,7 +378,7 @@ async function ensureCvVersionStructured(
     throw new Error(`NOT_FOUND:Không tìm thấy CV ${cvId}`);
   }
 
-  if (versionItem && versionItem.userId && userRole !== 'admin' && versionItem.userId !== userId) {
+  if (versionItem && versionItem.userId && userRole !== 'super_admin' && versionItem.userId !== userId) {
     throw new AuthError('Bạn không có quyền truy cập hồ sơ CV của người dùng khác.', 403, 'FORBIDDEN');
   }
 
@@ -423,6 +491,186 @@ async function ensureCvVersionStructured(
   return { cvItem, versionItem, structuredDoc };
 }
 
+interface CvAnalysisTaskMessage {
+  taskId: string;
+  cvId: string;
+  versionId: string;
+  userId: string;
+}
+
+async function markCvAnalysisTaskFailed(
+  task: CvAnalysisTaskMessage,
+  ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
+  tableName: string
+): Promise<void> {
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `CV#${task.cvId}`, SK: `ANALYSIS_TASK#${task.versionId}` },
+        UpdateExpression: 'SET #status = :failed, errorMessage = :message, updatedAt = :now',
+        ConditionExpression: 'analysisId = :taskId AND #status = :processing',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':failed': 'FAILED',
+          ':processing': 'PROCESSING',
+          ':taskId': task.taskId,
+          ':message': 'Không thể phân tích CV lúc này. Vui lòng thử lại.',
+          ':now': new Date().toISOString()
+        }
+      })
+    );
+    await pushCvTaskWsEvent(ddb, tableName, task.userId, {
+      taskType: 'GENERAL_ANALYSIS',
+      cvId: task.cvId,
+      versionId: task.versionId,
+      status: 'FAILED'
+    });
+  } catch {
+    // A newer task may have replaced this task; do not overwrite it.
+  }
+}
+
+async function processCvAnalysisTask(task: CvAnalysisTaskMessage, deps: CvAssistantDeps = {}): Promise<void> {
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const s3 = deps.s3Client || (defaultS3 as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const tableName = deps.tableName || TABLE_NAME;
+  const bucketName = deps.bucketName || QUARANTINE_BUCKET;
+  const taskRes = await ddb.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `CV#${task.cvId}`, SK: `ANALYSIS_TASK#${task.versionId}` },
+      ConsistentRead: true
+    })
+  );
+  const taskItem = taskRes.Item as Record<string, unknown> | undefined;
+  if (
+    !taskItem ||
+    taskItem.status !== 'PROCESSING' ||
+    taskItem.analysisId !== task.taskId ||
+    taskItem.userId !== task.userId
+  ) {
+    return;
+  }
+
+  const { cvItem, structuredDoc } = await ensureCvVersionStructured(
+    task.cvId,
+    task.versionId,
+    task.userId,
+    'candidate',
+    '',
+    undefined,
+    deps
+  );
+  await assertAiQuotaAvailable(ddb, tableName, task.userId, 'ANALYZE');
+  const aiRes = await invokeStructuredBedrock({
+    systemPrompt: GENERAL_CV_ANALYSIS_SYSTEM_PROMPT,
+    userPrompt: buildGeneralAnalysisUserPrompt(structuredDoc),
+    schema: GeneralCvAnalysisSchema,
+    maxTokens: 4096,
+    temperature: 0.15,
+    region,
+    client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
+  });
+  await consumeAiQuota(ddb, tableName, task.userId, 'ANALYZE');
+
+  const sanitizedRecs = validateAndSanitizeRecommendations(structuredDoc, aiRes.data.recommendations);
+  const finalAnalysis: GeneralCvAnalysisResult = {
+    ...aiRes.data,
+    recommendations: sanitizedRecs
+  };
+  const analysisS3Key = `cv-artifacts/vault/${cvItem.userId}/${task.cvId}/analysis_${task.versionId}.json`;
+  await writeS3Json(s3, bucketName, analysisS3Key, finalAnalysis);
+
+  const now = new Date().toISOString();
+  const decisionMap: Record<string, unknown> = {};
+  for (const rec of sanitizedRecs) {
+    decisionMap[rec.recommendationId] = { status: 'PENDING', rewriteCount: 0 };
+  }
+
+  await ddb.send(
+    new PutCommand({
+      TableName: tableName,
+      Item: {
+        PK: `CV#${task.cvId}`,
+        SK: `ANALYSIS#${task.versionId}`,
+        entityType: 'CV_ANALYSIS',
+        analysisId: task.taskId,
+        cvId: task.cvId,
+        versionId: task.versionId,
+        userId: task.userId,
+        status: 'COMPLETED',
+        overallQualityScore: finalAnalysis.overallQualityScore,
+        qualityLevel: finalAnalysis.qualityLevel,
+        analysisS3Key,
+        decisionMap,
+        modelUsed: aiRes.modelId,
+        tokenUsage: aiRes.usage,
+        latencyMs: aiRes.latencyMs,
+        createdAt: now,
+        updatedAt: now
+      }
+    })
+  );
+  await ddb.send(
+    new UpdateCommand({
+      TableName: tableName,
+      Key: { PK: `CV#${task.cvId}`, SK: `ANALYSIS_TASK#${task.versionId}` },
+      UpdateExpression: 'SET #status = :completed, decisionMap = :decisionMap, updatedAt = :now REMOVE errorMessage',
+      ConditionExpression: 'analysisId = :taskId AND #status = :processing',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':completed': 'COMPLETED',
+        ':processing': 'PROCESSING',
+        ':taskId': task.taskId,
+        ':decisionMap': decisionMap,
+        ':now': now
+      }
+    })
+  );
+  await pushCvTaskWsEvent(ddb, tableName, task.userId, {
+    taskType: 'GENERAL_ANALYSIS',
+    cvId: task.cvId,
+    versionId: task.versionId,
+    status: 'COMPLETED',
+    score: finalAnalysis.overallQualityScore
+  });
+}
+
+export async function handleCvAnalysisWorker(event: SQSEvent, deps: CvAssistantDeps = {}): Promise<SQSBatchResponse> {
+  const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const tableName = deps.tableName || TABLE_NAME;
+  for (const record of event.Records) {
+    let task: CvAnalysisTaskMessage;
+    try {
+      const parsed = JSON.parse(record.body) as Partial<CvAnalysisTaskMessage>;
+      if (!parsed.taskId || !parsed.cvId || !parsed.versionId || !parsed.userId) {
+        batchItemFailures.push({ itemIdentifier: record.messageId });
+        continue;
+      }
+      task = parsed as CvAnalysisTaskMessage;
+    } catch {
+      batchItemFailures.push({ itemIdentifier: record.messageId });
+      continue;
+    }
+
+    const receiveCount = Number(record.attributes.ApproximateReceiveCount || 1);
+    try {
+      await processCvAnalysisTask(task, deps);
+    } catch (error) {
+      const isQuotaFailure = error instanceof QuotaExceededError;
+      if (isQuotaFailure || receiveCount >= CV_ANALYSIS_MAX_RECEIVE_COUNT) {
+        await markCvAnalysisTaskFailed(task, ddb, tableName);
+      }
+      if (!isQuotaFailure) {
+        batchItemFailures.push({ itemIdentifier: record.messageId });
+      }
+    }
+  }
+  return { batchItemFailures };
+}
+
 export async function handleCvAssistant(
   event: APIGatewayProxyEvent,
   deps: CvAssistantDeps = {}
@@ -442,8 +690,10 @@ export async function handleCvAssistant(
   const queryParams = event.queryStringParameters || {};
 
   try {
-    const user = requireAuth(event);
-    assertRole(user, ['candidate', 'admin']);
+    const user = await requireActiveAuth(event, ddb, tableName);
+    if (user.platformRole !== 'super_admin') {
+      assertPermission(user, 'candidate:cv_vault');
+    }
 
     // Extract cvId or jobId from path
     const cvIdMatch = path.match(/\/cvs\/([^/]+)/);
@@ -488,7 +738,7 @@ export async function handleCvAssistant(
         cvId,
         versionId,
         user.userId,
-        user.role,
+        user.platformRole,
         user.email,
         user.fullName,
         deps
@@ -499,19 +749,52 @@ export async function handleCvAssistant(
     // 3. GET /api/v1/cvs/{cvId}/analysis
     if (method === 'GET' && cvId && path.endsWith('/analysis')) {
       const versionId = String(queryParams.versionId || 'v0001');
-      const analysisRes = await ddb.send(
-        new GetCommand({ TableName: tableName, Key: { PK: `CV#${cvId}`, SK: `ANALYSIS#${versionId}` } })
-      );
+      const [analysisRes, taskRes] = await Promise.all([
+        ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `CV#${cvId}`, SK: `ANALYSIS#${versionId}` },
+            ConsistentRead: true
+          })
+        ),
+        ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `CV#${cvId}`, SK: `ANALYSIS_TASK#${versionId}` },
+            ConsistentRead: true
+          })
+        )
+      ]);
       const item = analysisRes.Item as Record<string, unknown> | undefined;
+      const task = taskRes.Item as Record<string, unknown> | undefined;
+      const ownedItem = item || task;
+      if (!ownedItem) {
+        return errorResponse('NOT_FOUND', 'Chưa có kết quả phân tích cho phiên bản CV này.', 404);
+      }
+      assertCandidateOwnership(user, String(ownedItem.userId || ''));
+      if (task?.status === 'PROCESSING' || task?.status === 'FAILED') {
+        return successResponse({
+          cvId,
+          versionId,
+          analysisId: task.analysisId,
+          status: task.status,
+          errorMessage: task.errorMessage || null,
+          decisionMap: task.decisionMap || item?.decisionMap || {},
+          analysis: null
+        });
+      }
       if (!item) {
         return errorResponse('NOT_FOUND', 'Chưa có kết quả phân tích cho phiên bản CV này.', 404);
       }
-      assertCandidateOwnership(user, String(item.userId || ''));
       const fullAnalysis = item.analysisS3Key
         ? await readS3Json<GeneralCvAnalysisResult>(s3, bucketName, String(item.analysisS3Key))
         : null;
       return successResponse({
-        ...item,
+        analysisId: item.analysisId,
+        cvId,
+        versionId,
+        status: item.status || 'COMPLETED',
+        decisionMap: item.decisionMap || {},
         analysis: fullAnalysis
       });
     }
@@ -521,115 +804,122 @@ export async function handleCvAssistant(
       const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
       const versionId = String(body.versionId || 'v0001');
       const forceRefresh = Boolean(body.forceRefresh);
+      const [cvRes, versionRes] = await Promise.all([
+        ddb.send(new GetCommand({ TableName: tableName, Key: { PK: `USER#${user.userId}`, SK: `CV#${cvId}` } })),
+        ddb.send(new GetCommand({ TableName: tableName, Key: { PK: `CV#${cvId}`, SK: `VER#${versionId}` } }))
+      ]);
+      const cvItem = cvRes.Item as Record<string, unknown> | undefined;
+      const versionItem = versionRes.Item as Record<string, unknown> | undefined;
+      if (!cvItem) return errorResponse('NOT_FOUND', `Không tìm thấy CV: ${cvId}`, 404);
+      if (!versionItem) return errorResponse('NOT_FOUND', `Không tìm thấy phiên bản ${versionId} của CV ${cvId}`, 404);
+      assertCandidateOwnership(user, String(cvItem.userId || user.userId));
+      if (versionItem.userId) assertCandidateOwnership(user, String(versionItem.userId));
 
-      const { cvItem, structuredDoc } = await ensureCvVersionStructured(
-        cvId,
-        versionId,
-        user.userId,
-        user.role,
-        user.email,
-        user.fullName,
-        deps
-      );
-
-      if (!forceRefresh) {
-        const cachedRes = await ddb.send(
-          new GetCommand({ TableName: tableName, Key: { PK: `CV#${cvId}`, SK: `ANALYSIS#${versionId}` } })
-        );
-        const cached = cachedRes.Item as Record<string, unknown> | undefined;
-        if (cached && cached.status === 'COMPLETED' && cached.analysisS3Key) {
-          const cachedJson = await readS3Json<GeneralCvAnalysisResult>(s3, bucketName, String(cached.analysisS3Key));
-          if (cachedJson) {
-            return successResponse({
-              cvId,
-              versionId,
-              analysisId: cached.analysisId,
-              status: 'COMPLETED',
-              cached: true,
-              decisionMap: cached.decisionMap || {},
-              analysis: cachedJson
-            });
-          }
+      const analysisKey = { PK: `CV#${cvId}`, SK: `ANALYSIS#${versionId}` };
+      const cachedRes = await ddb.send(new GetCommand({ TableName: tableName, Key: analysisKey, ConsistentRead: true }));
+      const cached = cachedRes.Item as Record<string, unknown> | undefined;
+      if (cached) assertCandidateOwnership(user, String(cached.userId || cvItem.userId || ''));
+      if (!forceRefresh && cached?.status === 'COMPLETED' && cached.analysisS3Key) {
+        const cachedJson = await readS3Json<GeneralCvAnalysisResult>(s3, bucketName, String(cached.analysisS3Key));
+        if (cachedJson) {
+          return successResponse({
+            cvId,
+            versionId,
+            analysisId: cached.analysisId,
+            status: 'COMPLETED',
+            cached: true,
+            decisionMap: cached.decisionMap || {},
+            analysis: cachedJson
+          });
         }
       }
 
-      await checkAndConsumeAiQuota(ddb, tableName, user.userId, 'ANALYZE');
-
-      const aiRes = await invokeStructuredBedrock({
-        systemPrompt: GENERAL_CV_ANALYSIS_SYSTEM_PROMPT,
-        userPrompt: buildGeneralAnalysisUserPrompt(structuredDoc),
-        schema: GeneralCvAnalysisSchema,
-        maxTokens: 4096,
-        temperature: 0.15,
-        region,
-        client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
-      });
-
-      const sanitizedRecs = validateAndSanitizeRecommendations(
-        structuredDoc,
-        aiRes.data.recommendations
-      );
-      const finalAnalysis: GeneralCvAnalysisResult = {
-        ...aiRes.data,
-        recommendations: sanitizedRecs
-      };
-
-      const analysisId = `ana_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const analysisS3Key = `cv-artifacts/vault/${cvItem.userId}/${cvId}/analysis_${versionId}.json`;
-      await writeS3Json(s3, bucketName, analysisS3Key, finalAnalysis);
-
-      const now = new Date().toISOString();
-      const decisionMap: Record<string, unknown> = {};
-      for (const rec of sanitizedRecs) {
-        decisionMap[rec.recommendationId] = {
-          status: 'PENDING',
-          rewriteCount: 0
-        };
+      const taskKey = { PK: `CV#${cvId}`, SK: `ANALYSIS_TASK#${versionId}` };
+      const activeTaskRes = await ddb.send(new GetCommand({ TableName: tableName, Key: taskKey, ConsistentRead: true }));
+      const activeTask = activeTaskRes.Item as Record<string, unknown> | undefined;
+      if (activeTask) assertCandidateOwnership(user, String(activeTask.userId || ''));
+      if (activeTask?.status === 'PROCESSING') {
+        return successResponse({
+          cvId,
+          versionId,
+          analysisId: activeTask.analysisId,
+          status: 'PROCESSING',
+          cached: false,
+          decisionMap: activeTask.decisionMap || {},
+          analysis: null
+        }, undefined, 202);
       }
 
-      await ddb.send(
-        new PutCommand({
-          TableName: tableName,
-          Item: {
-            PK: `CV#${cvId}`,
-            SK: `ANALYSIS#${versionId}`,
-            entityType: 'CV_ANALYSIS',
-            analysisId,
-            cvId,
-            versionId,
-            userId: cvItem.userId,
-            status: 'COMPLETED',
-            overallQualityScore: finalAnalysis.overallQualityScore,
-            qualityLevel: finalAnalysis.qualityLevel,
-            analysisS3Key,
-            decisionMap,
-            modelUsed: aiRes.modelId,
-            tokenUsage: aiRes.usage,
-            latencyMs: aiRes.latencyMs,
-            createdAt: now,
-            updatedAt: now
-          }
-        })
-      );
+      await assertAiQuotaAvailable(ddb, tableName, user.userId, 'ANALYZE');
+      const taskId = `ana_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const now = new Date().toISOString();
+      const task: CvAnalysisTaskMessage = { taskId, cvId, versionId, userId: user.userId };
+      try {
+        await ddb.send(
+          new PutCommand({
+            TableName: tableName,
+            Item: {
+              ...taskKey,
+              entityType: 'CV_ANALYSIS_TASK',
+              analysisId: taskId,
+              cvId,
+              versionId,
+              userId: user.userId,
+              status: 'PROCESSING',
+              decisionMap: {},
+              createdAt: now,
+              updatedAt: now
+            },
+            ConditionExpression: 'attribute_not_exists(PK) OR #status <> :processing',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':processing': 'PROCESSING' }
+          })
+        );
+      } catch (error) {
+        const errorName = error && typeof error === 'object' ? String((error as { name?: unknown }).name || '') : '';
+        if (errorName !== 'ConditionalCheckFailedException') throw error;
+        const concurrentRes = await ddb.send(new GetCommand({ TableName: tableName, Key: taskKey, ConsistentRead: true }));
+        const concurrentTask = concurrentRes.Item as Record<string, unknown> | undefined;
+        if (concurrentTask?.status !== 'PROCESSING') throw error;
+        return successResponse({
+          cvId,
+          versionId,
+          analysisId: concurrentTask.analysisId,
+          status: 'PROCESSING',
+          cached: false,
+          decisionMap: concurrentTask.decisionMap || {},
+          analysis: null
+        }, undefined, 202);
+      }
+
+      const queueUrl = deps.analysisQueueUrl || CV_ANALYSIS_QUEUE_URL;
+      if (!queueUrl) {
+        await markCvAnalysisTaskFailed(task, ddb, tableName);
+        return errorResponse('ANALYSIS_UNAVAILABLE', 'Dịch vụ phân tích CV đang tạm thời không khả dụng.', 503);
+      }
+      try {
+        const sqs = deps.sqsClient || (defaultSqs as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+        await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: JSON.stringify(task) }));
+      } catch {
+        await markCvAnalysisTaskFailed(task, ddb, tableName);
+        return errorResponse('ANALYSIS_QUEUE_FAILED', 'Không thể xếp hàng yêu cầu phân tích. Vui lòng thử lại.', 503);
+      }
 
       await pushCvTaskWsEvent(ddb, tableName, user.userId, {
         taskType: 'GENERAL_ANALYSIS',
         cvId,
         versionId,
-        status: 'COMPLETED',
-        score: finalAnalysis.overallQualityScore
+        status: 'PROCESSING'
       });
-
       return successResponse({
         cvId,
         versionId,
-        analysisId,
-        status: 'COMPLETED',
+        analysisId: taskId,
+        status: 'PROCESSING',
         cached: false,
-        decisionMap,
-        structuredDocument: structuredDoc,
-        analysis: finalAnalysis
-      });
+        decisionMap: {},
+        analysis: null
+      }, undefined, 202);
     }
 
     // 5. POST /api/v1/cvs/{cvId}/recommendations/{recId}/action
@@ -700,7 +990,7 @@ export async function handleCvAssistant(
           cvId,
           versionId,
           user.userId,
-          user.role,
+          user.platformRole,
           user.email,
           user.fullName,
           deps
@@ -846,8 +1136,8 @@ export async function handleCvAssistant(
       const toVer = String(queryParams.to || 'v0002');
 
       const [fromData, toData] = await Promise.all([
-        ensureCvVersionStructured(cvId, fromVer, user.userId, user.role, user.email, user.fullName, deps),
-        ensureCvVersionStructured(cvId, toVer, user.userId, user.role, user.email, user.fullName, deps)
+        ensureCvVersionStructured(cvId, fromVer, user.userId, user.platformRole, user.email, user.fullName, deps),
+        ensureCvVersionStructured(cvId, toVer, user.userId, user.platformRole, user.email, user.fullName, deps)
       ]);
 
       const diff = compareStructuredCvs(fromData.structuredDoc, toData.structuredDoc);
@@ -885,7 +1175,7 @@ export async function handleCvAssistant(
         cvId,
         targetVersionId,
         user.userId,
-        user.role,
+        user.platformRole,
         user.email,
         user.fullName,
         deps
@@ -1289,7 +1579,7 @@ export async function handleCvAssistant(
           reqCvId,
           reqVerId,
           user.userId,
-          user.role,
+          user.platformRole,
           user.email,
           user.fullName,
           deps,
@@ -1329,7 +1619,7 @@ export async function handleCvAssistant(
           }
         }
 
-        await checkAndConsumeAiQuota(ddb, tableName, user.userId, 'MATCH');
+        await assertAiQuotaAvailable(ddb, tableName, user.userId, 'MATCH');
 
         const aiRes = await invokeStructuredBedrock({
           systemPrompt: CANDIDATE_JOB_MATCH_SYSTEM_PROMPT,
@@ -1340,6 +1630,7 @@ export async function handleCvAssistant(
           region,
           client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
         });
+        await consumeAiQuota(ddb, tableName, user.userId, 'MATCH');
         console.info(
           JSON.stringify({
             event: 'CV_MATCH_TIMING',
@@ -1420,7 +1711,7 @@ export async function handleCvAssistant(
           reqCvId,
           reqVerId,
           user.userId,
-          user.role,
+          user.platformRole,
           user.email,
           user.fullName,
           deps,
@@ -1445,7 +1736,7 @@ export async function handleCvAssistant(
           );
         }
 
-        await checkAndConsumeAiQuota(ddb, tableName, user.userId, 'OPTIMIZE');
+        await assertAiQuotaAvailable(ddb, tableName, user.userId, 'OPTIMIZE');
 
         const aiRes = await invokeStructuredBedrock({
           systemPrompt: JOB_CV_OPTIMIZE_SYSTEM_PROMPT,
@@ -1456,6 +1747,7 @@ export async function handleCvAssistant(
           region,
           client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
         });
+        await consumeAiQuota(ddb, tableName, user.userId, 'OPTIMIZE');
 
         const sanitizedRecs = validateAndSanitizeRecommendations(
           structuredDoc,
@@ -1554,4 +1846,8 @@ export async function handleCvAssistant(
 
 export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
   return handleCvAssistant(event);
+};
+
+export const cvAnalysisWorker = async (event: SQSEvent): Promise<SQSBatchResponse> => {
+  return handleCvAnalysisWorker(event);
 };

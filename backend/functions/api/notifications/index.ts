@@ -2,25 +2,35 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
-import { requireAuth, AuthError } from '../../../shared/tenant-guard.js';
+import { requireActiveAuth, AuthError } from '../../../shared/tenant-guard.js';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   type NotificationPreferences
 } from '../../../shared/notifications/types.js';
 
-export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
+export interface NotificationsDeps {
+  docClient?: { send: (cmd: unknown) => Promise<Record<string, unknown>> };
+  tableName?: string;
+}
+
+export async function handleNotifications(
+  event: APIGatewayProxyEvent,
+  deps: NotificationsDeps = {}
+): Promise<APIGatewayProxyResult> {
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const tableName = deps.tableName || TABLE_NAME;
   const method = event.httpMethod || 'GET';
   const path = event.path || '';
   const pathParams = event.pathParameters || {};
 
   try {
-    const user = requireAuth(event);
+    const user = await requireActiveAuth(event, ddb, tableName);
 
     // 1. GET /api/v1/notifications/preferences
     if (method === 'GET' && path.endsWith('/notifications/preferences')) {
-      const res = await docClient.send(
+      const res = await ddb.send(
         new GetCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: `USER#${user.userId}`, SK: 'NOTIF_PREFS' }
         })
       );
@@ -83,7 +93,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         updatedAt: now
       };
 
-      await docClient.send(new PutCommand({ TableName: TABLE_NAME, Item: item }));
+      await ddb.send(new PutCommand({ TableName: tableName, Item: item }));
       return successResponse({
         emailEnabled: item.emailEnabled,
         inAppEnabled: item.inAppEnabled,
@@ -94,9 +104,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 3. PATCH /api/v1/notifications/read-all
     if (method === 'PATCH' && path.endsWith('/notifications/read-all')) {
-      const unreadRes = await docClient.send(
+      const unreadRes = await ddb.send(
         new QueryCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           IndexName: 'GSI1',
           KeyConditionExpression: 'GSI1PK = :pk',
           ExpressionAttributeValues: { ':pk': `NOTIF_UNREAD#${user.userId}` }
@@ -107,9 +117,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       const items = (unreadRes.Items as Array<Record<string, unknown>>) || [];
       await Promise.all(
         items.map((item) =>
-          docClient.send(
+          ddb.send(
             new UpdateCommand({
-              TableName: TABLE_NAME,
+              TableName: tableName,
               Key: { PK: String(item.PK), SK: String(item.SK) },
               UpdateExpression: 'SET isRead = :true, readAt = :now REMOVE GSI1PK, GSI1SK',
               ExpressionAttributeValues: { ':true': true, ':now': now }
@@ -130,9 +140,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         return errorResponse('BAD_REQUEST', 'Thiếu mã thông báo.', 400);
       }
 
-      const res = await docClient.send(
+      const res = await ddb.send(
         new QueryCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           KeyConditionExpression: 'PK = :pk',
           ExpressionAttributeValues: { ':pk': `NOTIF#${user.userId}` },
           ScanIndexForward: false,
@@ -147,9 +157,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       const now = new Date().toISOString();
-      await docClient.send(
+      await ddb.send(
         new UpdateCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           Key: { PK: String(found.PK), SK: String(found.SK) },
           UpdateExpression: 'SET isRead = :true, readAt = :now REMOVE GSI1PK, GSI1SK',
           ExpressionAttributeValues: { ':true': true, ':now': now }
@@ -164,9 +174,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       const notificationId = decodeURIComponent(
         pathParams.id || path.split('/notifications/')[1]?.split('/')[0] || ''
       );
-      const res = await docClient.send(
+      const res = await ddb.send(
         new QueryCommand({
-          TableName: TABLE_NAME,
+          TableName: tableName,
           KeyConditionExpression: 'PK = :pk',
           ExpressionAttributeValues: { ':pk': `NOTIF#${user.userId}` },
           ScanIndexForward: false,
@@ -199,9 +209,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       const [listRes, countRes] = await Promise.all([
-        docClient.send(
+        ddb.send(
           new QueryCommand({
-            TableName: TABLE_NAME,
+            TableName: tableName,
             ...(unreadOnly ? { IndexName: 'GSI1' } : {}),
             KeyConditionExpression: unreadOnly ? 'GSI1PK = :pk' : 'PK = :pk',
             ExpressionAttributeValues: {
@@ -212,9 +222,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
             ExclusiveStartKey: exclusiveStartKey
           })
         ),
-        docClient.send(
+        ddb.send(
           new QueryCommand({
-            TableName: TABLE_NAME,
+            TableName: tableName,
             IndexName: 'GSI1',
             KeyConditionExpression: 'GSI1PK = :pk',
             ExpressionAttributeValues: { ':pk': `NOTIF_UNREAD#${user.userId}` },
@@ -251,4 +261,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       500
     );
   }
+}
+
+export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
+  return handleNotifications(event);
 };

@@ -62,8 +62,20 @@ export class ApiError extends Error {
   }
 }
 
+type GeneralCvAnalysisResponse = {
+  cvId: string;
+  versionId: string;
+  analysisId: string;
+  status: string;
+  cached: boolean;
+  decisionMap: Record<string, RecommendationDecisionState>;
+  structuredDocument?: StructuredCvDocument;
+  analysis: GeneralCvAnalysisResult;
+};
+
 class ApiService {
   private token: string | null = null;
+  private generalCvAnalysisRequests = new Map<string, Promise<GeneralCvAnalysisResponse>>();
 
   constructor() {
     this.token = localStorage.getItem('auth_token');
@@ -248,6 +260,17 @@ class ApiService {
     const res = await this.request<ApiResponse<any>>(`/api/v1/jobs/${jobId}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status })
+    });
+    return res.data;
+  }
+
+  /**
+   * Companies: POST /api/v1/companies (Create company and attach the recruiter as owner)
+   */
+  public async createCompany(payload: { companyName: string; companyScale?: string; website?: string; logoUrl?: string; description?: string; address?: string }): Promise<any> {
+    const res = await this.request<ApiResponse<any>>('/api/v1/companies', {
+      method: 'POST',
+      body: JSON.stringify(payload)
     });
     return res.data;
   }
@@ -514,29 +537,67 @@ class ApiService {
     return res.data;
   }
 
-  public async analyzeGeneralCv(
+  public analyzeGeneralCv(
     cvId: string,
     payload: { versionId?: string; forceRefresh?: boolean } = {}
-  ): Promise<{
-    cvId: string;
-    versionId: string;
-    analysisId: string;
-    status: string;
-    cached: boolean;
-    decisionMap: Record<string, RecommendationDecisionState>;
-    structuredDocument?: StructuredCvDocument;
-    analysis: GeneralCvAnalysisResult;
-  }> {
-    const res = await this.request<ApiResponse<any>>(`/api/v1/cvs/${encodeURIComponent(cvId)}/analyze`, {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    });
-    return res.data;
+  ): Promise<GeneralCvAnalysisResponse> {
+    const versionId = payload.versionId || 'v0001';
+    const requestKey = `${cvId}:${versionId}:${Boolean(payload.forceRefresh)}`;
+    const activeRequest = this.generalCvAnalysisRequests.get(requestKey);
+    if (activeRequest) return activeRequest;
+
+    const request = this.startGeneralCvAnalysis(cvId, { ...payload, versionId });
+    this.generalCvAnalysisRequests.set(requestKey, request);
+    void request.then(
+      () => this.generalCvAnalysisRequests.delete(requestKey),
+      () => this.generalCvAnalysisRequests.delete(requestKey)
+    );
+    return request;
+  }
+
+  private async startGeneralCvAnalysis(
+    cvId: string,
+    payload: { versionId: string; forceRefresh?: boolean }
+  ): Promise<GeneralCvAnalysisResponse> {
+    const res = await this.request<ApiResponse<GeneralCvAnalysisResponse & { analysis: GeneralCvAnalysisResult | null }>>(
+      `/api/v1/cvs/${encodeURIComponent(cvId)}/analyze`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    );
+    if (res.data.status === 'COMPLETED' && res.data.analysis) {
+      return res.data as GeneralCvAnalysisResponse;
+    }
+    if (res.data.status !== 'PROCESSING') {
+      throw new ApiError('Không nhận được trạng thái hợp lệ cho tác vụ phân tích CV.', 500, 'CV_ANALYSIS_INVALID_STATE');
+    }
+
+    const deadline = Date.now() + 5 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
+      const status = await this.getGeneralCvAnalysis(cvId, payload.versionId);
+      if (status.status === 'FAILED') {
+        throw new ApiError(status.errorMessage || 'Không thể phân tích CV lúc này. Vui lòng thử lại.', 500, 'CV_ANALYSIS_FAILED');
+      }
+      if (status.status === 'COMPLETED' && status.analysis) {
+        return {
+          cvId,
+          versionId: payload.versionId,
+          analysisId: status.analysisId,
+          status: 'COMPLETED',
+          cached: false,
+          decisionMap: status.decisionMap || {},
+          analysis: status.analysis
+        };
+      }
+    }
+    throw new ApiError('Yêu cầu vẫn đang được xử lý. Hãy mở lại CV sau ít phút để xem kết quả.', 408, 'CV_ANALYSIS_PENDING');
   }
 
   public async getGeneralCvAnalysis(cvId: string, versionId = 'v0001'): Promise<{
     analysisId: string;
+    cvId: string;
     versionId: string;
+    status: string;
+    errorMessage?: string | null;
     decisionMap: Record<string, RecommendationDecisionState>;
     analysis: GeneralCvAnalysisResult | null;
   }> {
@@ -1134,7 +1195,7 @@ class ApiService {
   }
 
   public async getMyPermissions(): Promise<{
-    userId: string; email: string; fullName: string; role: UserRole; platformRole: string;
+    userId: string; email: string; fullName: string; companyName?: string; role: UserRole; platformRole: string;
     companyId?: string; companyRole?: string; accountStatus: string; permissions: string[]; tokenVersion: number;
   }> {
     const res = await this.request<ApiResponse<any>>('/api/v1/users/me/permissions');

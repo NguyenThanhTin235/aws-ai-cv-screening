@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import '../styles/job-board.css';
@@ -20,7 +20,7 @@ import {
   XIcon
 } from '../components/common/Icons';
 
-import { ALL_JOBS, DetailedJob } from '../data/jobsData';
+import type { DetailedJob } from '../data/jobsData';
 import { api } from '../services/api';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import { AppDialogModal } from '../components/common/AppDialogModal';
@@ -372,40 +372,50 @@ export const JobBoard: React.FC = () => {
   const { isAuthenticated, role } = useAuth();
   const navigate = useNavigate();
 
-  // Dynamic Jobs from DynamoDB API with static fallback
-  const [jobsList, setJobsList] = useState<DetailedJob[]>(ALL_JOBS);
+  // Dynamic Jobs from DynamoDB API with lazy static fallback
+  const [jobsList, setJobsList] = useState<DetailedJob[]>([]);
 
   useEffect(() => {
     let isMounted = true;
     api.getJobs({ limit: 50 })
-      .then((res) => {
-        if (isMounted && Array.isArray(res.items) && res.items.length > 0) {
-          const mapped: DetailedJob[] = res.items.map((item, idx) => {
-            const matched = ALL_JOBS.find((j) => j.id === item.jobId || j.id === item.id) || ALL_JOBS[idx % ALL_JOBS.length];
-            return {
-              ...matched,
-              id: item.jobId || item.id || matched.id || `job_${idx}`,
-              title: item.title || matched.title,
-              companyName: item.companyName || matched.companyName,
-              companyScale: item.companyScale || matched.companyScale,
-              location: formatLocation(item.location, matched.location),
-              rawLocation: typeof item.location === 'object' ? item.location : matched.rawLocation,
-              description: item.description || matched.description,
-              skills: Array.isArray(item.skills) && item.skills.length > 0 ? item.skills : matched.skills,
-              level: mapLevel(item.level, matched.level),
-              workType: mapWorkType(item.workplaceType || item.workType, matched.workType),
-              salaryText: formatSalaryText(item.salary, matched.salaryText),
-              salaryMin: typeof item.salary === 'object' && item.salary?.min !== undefined ? Number(item.salary.min) : matched.salaryMin,
-              salaryMax: typeof item.salary === 'object' && item.salary?.max !== undefined ? Number(item.salary.max) : matched.salaryMax,
-              experience: typeof item.experience === 'object' ? (item.experience.experienceText || matched.experience) : (item.experience || matched.experience),
-              isVerified: true
-            };
-          });
+      .then(async (res) => {
+        if (!isMounted) return;
+        if (Array.isArray(res.items) && res.items.length > 0) {
+          const mapped: DetailedJob[] = res.items.map((item, idx) => ({
+            id: item.jobId || item.id || `job_${idx}`,
+            title: item.title || 'Vị trí tuyển dụng',
+            companyName: item.companyName || 'Doanh nghiệp đối tác',
+            companyScale: item.companyScale || '100 - 500 nhân viên',
+            location: formatLocation(item.location, 'Toàn quốc'),
+            rawLocation: typeof item.location === 'object' ? item.location : undefined,
+            description: item.description || '',
+            skills: Array.isArray(item.skills) ? item.skills : [],
+            level: mapLevel(item.level, 'Senior Specialist'),
+            workType: mapWorkType(item.workplaceType || item.workType, 'Hybrid linh hoạt'),
+            salaryText: formatSalaryText(item.salary, 'Thỏa thuận'),
+            salaryMin: typeof item.salary === 'object' && item.salary?.min !== undefined ? Number(item.salary.min) : 15,
+            salaryMax: typeof item.salary === 'object' && item.salary?.max !== undefined ? Number(item.salary.max) : 35,
+            experience: typeof item.experience === 'object' ? (item.experience.experienceText || '1+ năm kinh nghiệm') : (item.experience || '1+ năm kinh nghiệm'),
+            postedTime: item.postedTime || 'Mới đăng',
+            perks: 'Đãi ngộ cạnh tranh',
+            perkType: 'star',
+            logoGradient: 'linear-gradient(135deg, #095744, #0d7a5f)',
+            logoType: 'cloud',
+            isVerified: true
+          }));
           setJobsList(mapped);
+        } else {
+          const mod = await import('../data/jobsData');
+          if (isMounted) setJobsList(mod.ALL_JOBS);
         }
       })
-      .catch(() => {
-        // Fallback to local ALL_JOBS
+      .catch(async () => {
+        try {
+          const mod = await import('../data/jobsData');
+          if (isMounted) setJobsList(mod.ALL_JOBS);
+        } catch {
+          // ignore
+        }
       });
 
     return () => {
@@ -477,6 +487,7 @@ export const JobBoard: React.FC = () => {
 
   // Search & Filter States
   const [keyword, setKeyword] = useState('');
+  const deferredKeyword = useDeferredValue(keyword);
 
   // Rich Location Picker States
   const [isLocPickerOpen, setIsLocPickerOpen] = useState(false);
@@ -735,101 +746,121 @@ export const JobBoard: React.FC = () => {
   const hasMultipleProvincesSelected = selectedProvinces.length > 1;
 
   // Province and district filtering for location picker
-  const filteredProvinces = VIETNAM_PROVINCES.filter((p) =>
-    p.name.toLowerCase().includes(provinceQuery.toLowerCase().trim())
+  const filteredProvinces = useMemo(
+    () =>
+      VIETNAM_PROVINCES.filter((p) =>
+        p.name.toLowerCase().includes(provinceQuery.toLowerCase().trim())
+      ),
+    [provinceQuery]
   );
 
   const activeProvinceObj = VIETNAM_PROVINCES.find((p) => p.id === focusedProvinceId);
 
   // If multiple provinces are selected, right pane districts are empty ("để trống huyện")
-  const currentSubdivisions =
-    hasMultipleProvincesSelected || !activeProvinceObj
-      ? []
-      : locSearchMode === 'after_2025'
-      ? activeProvinceObj.wards_after_2025
-      : activeProvinceObj.districts;
+  const filteredSubdivisions = useMemo(() => {
+    const subs =
+      hasMultipleProvincesSelected || !activeProvinceObj
+        ? []
+        : locSearchMode === 'after_2025'
+        ? activeProvinceObj.wards_after_2025
+        : activeProvinceObj.districts;
+    const q = districtQuery.toLowerCase().trim();
+    return q ? subs.filter((item) => item.toLowerCase().includes(q)) : subs;
+  }, [hasMultipleProvincesSelected, activeProvinceObj, locSearchMode, districtQuery]);
 
-  const filteredSubdivisions = currentSubdivisions.filter((item) =>
-    item.toLowerCase().includes(districtQuery.toLowerCase().trim())
-  );
+  const hasActiveFilters =
+    keyword.trim().length > 0 ||
+    selectedLocations.length > 0 ||
+    Object.values(workModes).some(Boolean) ||
+    Object.values(levels).some(Boolean) ||
+    selectedSkills.length > 0 ||
+    salaryRange[0] > 1 ||
+    salaryRange[1] < 100 ||
+    !includeNegotiable;
 
-  // Filter & sort logic
-  const filteredJobs = jobsList.filter((job) => {
-    // Tokenized Keyword match (splits multiple words and matches across title, company, skills, level, description)
-    if (keyword.trim()) {
-      const tokens = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const searchableText = [
-        job.title,
-        job.companyName,
-        ...job.skills,
-        job.level,
-        job.description
-      ].join(' ').toLowerCase();
-
-      const matchesAllTokens = tokens.every((token) => searchableText.includes(token));
-      if (!matchesAllTokens) return false;
-    }
-
-    // Location match
-    if (selectedLocations.length > 0) {
-      const matchesLocation = selectedLocations.some((loc) => {
-        const jobLoc = (typeof job.location === 'string' ? job.location : '').toLowerCase();
-        const cleanLoc = loc.replace(/\s*\(.*?\)\s*/g, '').trim().toLowerCase();
-        const match = loc.match(/\((.*?)\)/);
-        const parentDistrict = match ? match[1].toLowerCase() : null;
-
-        return (
-          jobLoc.includes(loc.toLowerCase()) ||
-          jobLoc.includes(cleanLoc) ||
-          (parentDistrict && jobLoc.includes(parentDistrict)) ||
-          (cleanLoc.includes('hồ chí minh') && (jobLoc.includes('hcm') || jobLoc.includes('hồ chí minh'))) ||
-          (cleanLoc.includes('hà nội') && (jobLoc.includes('hà nội') || jobLoc.includes('hn')))
-        );
-      });
-      if (!matchesLocation) return false;
-    }
-
-    // Work Mode
+  // Memoized filter & sort logic
+  const filteredJobs = useMemo(() => {
+    const trimmedKeyword = deferredKeyword.trim().toLowerCase();
+    const tokens = trimmedKeyword ? trimmedKeyword.split(/\s+/).filter(Boolean) : [];
     const selectedModes = Object.entries(workModes)
       .filter(([_, val]) => val)
       .map(([key]) => key);
-    if (selectedModes.length > 0 && !selectedModes.includes(job.workType)) {
-      return false;
-    }
-
-    // Seniority Level
     const selectedLevels = Object.entries(levels)
       .filter(([_, val]) => val)
       .map(([key]) => key);
-    if (selectedLevels.length > 0 && !selectedLevels.includes(job.level)) {
-      return false;
-    }
-
-    // Skill pills (Bắt buộc có ĐỦ tất cả các kỹ năng đã chọn - Điều kiện AND)
-    if (selectedSkills.length > 0) {
-      const hasAllSkills = selectedSkills.every((s) =>
-        job.skills.some((js) => js.toLowerCase().includes(s.toLowerCase()))
-      );
-      if (!hasAllSkills) return false;
-    }
-
-    // Apply salary filtering only after the user moves away from the default full range.
     const isSalaryFilterActive = salaryRange[0] > 1 || salaryRange[1] < 100;
-    if (isSalaryFilterActive && job.salaryMin !== undefined && job.salaryMax !== undefined) {
-      const inSalaryRange = job.salaryMax >= salaryRange[0] && job.salaryMin <= salaryRange[1];
-      if (!inSalaryRange) return false;
-    }
 
-    return true;
-  }).sort((a, b) => {
-    if (sortBy === 'ai-best') {
-      return (b.matchScore || 0) - (a.matchScore || 0);
-    }
-    if (sortBy === 'salary') {
-      return b.salaryMax - a.salaryMax;
-    }
-    return 0;
-  });
+    return jobsList
+      .filter((job) => {
+        if (tokens.length > 0) {
+          const searchableText = [
+            job.title,
+            job.companyName,
+            ...job.skills,
+            job.level,
+            job.description
+          ].join(' ').toLowerCase();
+          if (!tokens.every((token) => searchableText.includes(token))) return false;
+        }
+
+        if (selectedLocations.length > 0) {
+          const matchesLocation = selectedLocations.some((loc) => {
+            const jobLoc = (typeof job.location === 'string' ? job.location : '').toLowerCase();
+            const cleanLoc = loc.replace(/\s*\(.*?\)\s*/g, '').trim().toLowerCase();
+            const match = loc.match(/\((.*?)\)/);
+            const parentDistrict = match ? match[1].toLowerCase() : null;
+
+            return (
+              jobLoc.includes(loc.toLowerCase()) ||
+              jobLoc.includes(cleanLoc) ||
+              (parentDistrict && jobLoc.includes(parentDistrict)) ||
+              (cleanLoc.includes('hồ chí minh') && (jobLoc.includes('hcm') || jobLoc.includes('hồ chí minh'))) ||
+              (cleanLoc.includes('hà nội') && (jobLoc.includes('hà nội') || jobLoc.includes('hn')))
+            );
+          });
+          if (!matchesLocation) return false;
+        }
+
+        if (selectedModes.length > 0 && !selectedModes.includes(job.workType)) {
+          return false;
+        }
+
+        if (selectedLevels.length > 0 && !selectedLevels.includes(job.level)) {
+          return false;
+        }
+
+        if (selectedSkills.length > 0) {
+          const hasAllSkills = selectedSkills.every((s) =>
+            job.skills.some((js) => js.toLowerCase().includes(s.toLowerCase()))
+          );
+          if (!hasAllSkills) return false;
+        }
+
+        const isNegotiableSalary = /thỏa thuận|negotiable/i.test(job.salaryText || '');
+        if (isNegotiableSalary && !includeNegotiable) return false;
+
+        if (
+          isSalaryFilterActive &&
+          !isNegotiableSalary &&
+          job.salaryMin !== undefined &&
+          job.salaryMax !== undefined
+        ) {
+          const inSalaryRange = job.salaryMax >= salaryRange[0] && job.salaryMin <= salaryRange[1];
+          if (!inSalaryRange) return false;
+        }
+
+        return true;
+      })
+      .sort((a, b) => {
+        if (sortBy === 'ai-best') {
+          return (b.matchScore || 0) - (a.matchScore || 0);
+        }
+        if (sortBy === 'salary') {
+          return b.salaryMax - a.salaryMax;
+        }
+        return 0;
+      });
+  }, [jobsList, deferredKeyword, selectedLocations, workModes, levels, selectedSkills, salaryRange, includeNegotiable, sortBy]);
 
   // Pagination calculations
   const totalJobs = filteredJobs.length;
@@ -837,7 +868,7 @@ export const JobBoard: React.FC = () => {
   const safeCurrentPage = Math.min(currentPage, totalPages);
   const startIndex = (safeCurrentPage - 1) * JOBS_PER_PAGE;
   const endIndex = Math.min(startIndex + JOBS_PER_PAGE, totalJobs);
-  const paginatedJobs = filteredJobs.slice(startIndex, endIndex);
+  const paginatedJobs = useMemo(() => filteredJobs.slice(startIndex, endIndex), [filteredJobs, startIndex, endIndex]);
 
   const [roleAlertMessage, setRoleAlertMessage] = useState<string | null>(null);
 
@@ -1367,9 +1398,9 @@ export const JobBoard: React.FC = () => {
 
               {/* Action Buttons */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
-                <button type="button" className="jb-btn-apply-filters">
-                  Áp dụng bộ lọc
-                </button>
+                <span style={{ fontSize: '12px', color: 'var(--color-on-surface-variant)', textAlign: 'center' }}>
+                  Kết quả được cập nhật ngay khi thay đổi tiêu chí.
+                </span>
                 <button
                   type="button"
                   className="jb-btn-clear-filters"
@@ -1389,7 +1420,7 @@ export const JobBoard: React.FC = () => {
                     Tìm thấy {filteredJobs.length} việc làm phù hợp
                   </span>
                   <span className="jb-status-pill">
-                    AWS • Senior • Remote/HCM
+                    {hasActiveFilters ? 'Đang áp dụng bộ lọc' : 'Tất cả việc làm'}
                   </span>
                 </div>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { MonitoringRange } from '../../types';
 
@@ -19,15 +19,20 @@ interface Props {
   refreshMs?: number;
   hideRefresh?: boolean;}
 
-export const MonitoringToolbar: React.FC<Props> = ({ range, onRangeChange, onRefresh, lastUpdated, loading, refreshMs = 60_000, hideRefresh = false }) => {
+export const MonitoringToolbar: React.FC<Props> = ({ range, onRangeChange, onRefresh, lastUpdated, loading, refreshMs = 180_000, hideRefresh = false }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [refreshInterval, setRefreshInterval] = useState(refreshMs);
+  const loadingRef = useRef(Boolean(loading));
+  loadingRef.current = Boolean(loading);
   const rangeOptions = useMemo(() => RANGES, []);
 
   useEffect(() => {
     if (refreshInterval <= 0) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') onRefresh();
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (document.visibilityState === 'visible' && online && !loadingRef.current) {
+        onRefresh();
+      }
     }, refreshInterval);
     return () => window.clearInterval(timer);
   }, [onRefresh, refreshInterval]);
@@ -53,6 +58,7 @@ export const MonitoringToolbar: React.FC<Props> = ({ range, onRangeChange, onRef
           <span>Tự động làm mới</span>
           <select value={String(refreshInterval)} onChange={(event) => setRefreshInterval(Number(event.target.value))}>
             <option value="60000">Mỗi phút</option>
+            <option value="180000">Mỗi 3 phút</option>
             <option value="300000">Mỗi 5 phút</option>
             <option value="0">Tắt</option>
           </select>

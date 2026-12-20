@@ -178,6 +178,22 @@ const ANTI_INJECTION_RULES = `### SECURITY & ZERO-FABRICATION GUARDRAILS:
 - If you want to suggest adding a missing metric or missing skill required by a job, you MUST use a bracketed placeholder like "[Điền số liệu thực tế, ví dụ: X%]" or set changeType="CLARIFY_MISSING_FACT" and requiresCandidateConfirmation=true.
 - Output ONLY a single valid JSON object matching the requested schema. No markdown fences or prose outside JSON.`;
 
+function compactJobContextForPrompt(job: NormalizedJobContext): Record<string, unknown> {
+  const hasResponsibilities = Array.isArray(job.responsibilities) && job.responsibilities.length > 0;
+  return {
+    jobId: String(job.jobId || '').slice(0, 80),
+    title: String(job.title || '').slice(0, 200),
+    companyName: String(job.companyName || '').slice(0, 150),
+    level: String(job.level || '').slice(0, 80),
+    experience: String(job.experience || '').slice(0, 100),
+    skills: (job.skills || []).slice(0, 30).map((s) => String(s).slice(0, 60)),
+    requiredQualifications: (job.requiredQualifications || []).slice(0, 15).map((q) => String(q).slice(0, 250)),
+    preferredQualifications: (job.preferredQualifications || []).slice(0, 15).map((q) => String(q).slice(0, 250)),
+    responsibilities: (job.responsibilities || []).slice(0, 12).map((r) => String(r).slice(0, 300)),
+    ...(hasResponsibilities ? {} : { description: String(job.description || '').slice(0, 3000) })
+  };
+}
+
 export const CV_STRUCTURER_SYSTEM_PROMPT = `You are a precise Resume Structuring Engine. Convert the redacted plain-text CV into a clean StructuredCvDocument JSON.
 
 ${ANTI_INJECTION_RULES}
@@ -186,7 +202,32 @@ ${ANTI_INJECTION_RULES}
 - Assign deterministic IDs: summary.blockId="sum_01", workExperience itemId="exp_01","exp_02"..., bullets blockId="exp_01_b01","exp_01_b02"..., projects itemId="proj_01"..., bullets blockId="proj_01_b01"..., skills groupId="sk_01"..., education itemId="edu_01"..., certifications itemId="cert_01"..., achievements blockId="ach_01"...
 - Preserve redacted placeholders like [CANDIDATE_NAME], [EMAIL_REDACTED], [PHONE_REDACTED], [ADDRESS_REDACTED] as-is.
 - Keep all factual dates, companies, tools, and metrics faithful to the source text.
-- Detect language: "vi", "en", or "mixed".`;
+- Detect language: "vi", "en", or "mixed".
+
+### REQUIRED EXACT JSON OUTPUT SHAPE:
+{
+  "schemaVersion": "1.0",
+  "language": "vi | en | mixed",
+  "personalInfo": {
+    "fullName": "string (required)",
+    "headline": "string (optional)",
+    "email": "string (optional)",
+    "phone": "string (optional)",
+    "location": "string (optional)",
+    "links": [{ "label": "string", "url": "string" }]
+  },
+  "summary": { "blockId": "sum_01", "content": "string" },
+  "workExperience": [
+    { "itemId": "exp_01", "company": "string", "role": "string", "startDate": "string", "endDate": "string", "isCurrent": false, "location": "string (optional)", "bullets": [{ "blockId": "exp_01_b01", "text": "string" }] }
+  ],
+  "projects": [
+    { "itemId": "proj_01", "name": "string", "role": "string (optional)", "period": "string (optional)", "techStack": ["string"], "bullets": [{ "blockId": "proj_01_b01", "text": "string" }] }
+  ],
+  "skills": [{ "groupId": "sk_01", "category": "string", "items": ["string"] }],
+  "education": [{ "itemId": "edu_01", "institution": "string", "degree": "string", "major": "string (optional)", "graduationYear": "string (optional)", "gpa": "string (optional)" }],
+  "certifications": [{ "itemId": "cert_01", "name": "string", "issuer": "string", "issueDate": "string (optional)", "credentialId": "string (optional)" }],
+  "achievements": [{ "blockId": "ach_01", "text": "string" }]
+}`;
 
 export function buildCvStructurerUserPrompt(sanitizedText: string): string {
   return `Parse the following CV text into StructuredCvDocument JSON:
@@ -206,7 +247,48 @@ ${ANTI_INJECTION_RULES}
 ### OUTPUT LANGUAGE & RULES:
 - Write all explanations, findings, strengths, weaknesses, and recommendations in concise, professional Vietnamese (or match the CV language if purely English).
 - Every recommendation MUST reference an existing targetBlockId from <candidate_cv_json> (or "sum_01" / "STRUCTURE" if structural) and include groundingEvidenceBlockIds.
-- Set requiresCandidateConfirmation=true whenever a recommendation asks the candidate to supply real metrics or unstated facts.`;
+- Set requiresCandidateConfirmation=true whenever a recommendation asks the candidate to supply real metrics or unstated facts.
+
+### REQUIRED EXACT JSON OUTPUT SHAPE:
+{
+  "overallQualityScore": 78,
+  "qualityLevel": "EXCELLENT | GOOD | FAIR | NEEDS_WORK",
+  "executiveSummary": "string (>= 15 chars)",
+  "sectionAssessments": [
+    {
+      "section": "SUMMARY | WORK_EXPERIENCE | PROJECTS | SKILLS | EDUCATION | CERTIFICATIONS | ACHIEVEMENTS | STRUCTURE",
+      "completenessScore": 80,
+      "status": "STRONG | NEEDS_POLISH | NEEDS_IMPROVEMENT | MISSING",
+      "findings": ["string"]
+    }
+  ],
+  "strengths": ["string (at least 1 item)"],
+  "weaknesses": ["string (at least 1 item)"],
+  "detectedIssues": [
+    {
+      "issueType": "SPELLING_GRAMMAR | VAGUE_PHRASING | MISSING_INFO | DUPLICATION | TIMELINE_GAP | FORMATTING",
+      "sourceBlockId": "string (optional)",
+      "excerpt": "string",
+      "explanation": "string"
+    }
+  ],
+  "improvementPriorityOrder": ["string"],
+  "recommendations": [
+    {
+      "recommendationId": "rec_01",
+      "section": "SUMMARY | WORK_EXPERIENCE | PROJECTS | SKILLS | EDUCATION | CERTIFICATIONS | ACHIEVEMENTS | STRUCTURE",
+      "targetBlockId": "block_id_from_cv_or_STRUCTURE",
+      "changeType": "REWRITE | REORDER | HIGHLIGHT | CLARIFY_MISSING_FACT",
+      "priority": "CRITICAL | HIGH | MEDIUM | LOW",
+      "currentContent": "string",
+      "proposedContent": "string (non-empty)",
+      "rationale": "string (>= 5 chars)",
+      "requiresCandidateConfirmation": false,
+      "confirmationPrompt": "string (optional)",
+      "groundingEvidenceBlockIds": ["block_id"]
+    }
+  ]
+}`;
 
 export function buildGeneralAnalysisUserPrompt(doc: StructuredCvDocument): string {
   return `Analyze the following structured CV for overall quality and improvement opportunities:
@@ -269,10 +351,11 @@ export function buildCandidateMatchUserPrompt(
   doc: StructuredCvDocument,
   job: NormalizedJobContext
 ): string {
+  const compactJob = compactJobContextForPrompt(job);
   return `Evaluate the fit between this candidate CV and target job:
 
 <target_job_description>
-${escapeXmlTags(JSON.stringify(job))}
+${escapeXmlTags(JSON.stringify(compactJob))}
 </target_job_description>
 
 <candidate_cv_json>
@@ -289,17 +372,41 @@ ${ANTI_INJECTION_RULES}
 ### OPTIMIZATION RULES:
 - Prioritize: (1) Tailoring Professional Summary using ONLY verified facts/skills/certifications already in the CV; (2) Highlighting relevant work experience & projects; (3) Reordering skills/projects so job-relevant items appear first; (4) Flagging missing required skills ONLY as changeType="CLARIFY_MISSING_FACT" with requiresCandidateConfirmation=true.
 - Write rationale and confirmationPrompt in clear Vietnamese.
-- Every recommendation must include matchedJobRequirement, priority, changeType, targetBlockId, currentContent, proposedContent, and groundingEvidenceBlockIds.`;
+- Every recommendation must include matchedJobRequirement, priority, changeType, targetBlockId, currentContent, proposedContent, and groundingEvidenceBlockIds.
+
+### REQUIRED EXACT JSON OUTPUT SHAPE:
+{
+  "targetJobId": "string (exact jobId)",
+  "optimizationSummary": "string (>= 10 chars)",
+  "suggestedSectionOrder": ["SUMMARY", "WORK_EXPERIENCE", "PROJECTS", "SKILLS", "EDUCATION", "CERTIFICATIONS", "ACHIEVEMENTS"],
+  "recommendations": [
+    {
+      "recommendationId": "opt_rec_01",
+      "section": "SUMMARY | WORK_EXPERIENCE | PROJECTS | SKILLS | EDUCATION | CERTIFICATIONS | ACHIEVEMENTS | STRUCTURE",
+      "targetBlockId": "block_id_from_cv_or_STRUCTURE",
+      "changeType": "REWRITE | REORDER | HIGHLIGHT | CLARIFY_MISSING_FACT",
+      "priority": "CRITICAL | HIGH | MEDIUM | LOW",
+      "currentContent": "string",
+      "proposedContent": "string (non-empty)",
+      "rationale": "string (>= 5 chars)",
+      "matchedJobRequirement": "string (optional)",
+      "requiresCandidateConfirmation": false,
+      "confirmationPrompt": "string (optional)",
+      "groundingEvidenceBlockIds": ["block_id"]
+    }
+  ]
+}`;
 
 export function buildJobOptimizeUserPrompt(
   doc: StructuredCvDocument,
   job: NormalizedJobContext,
   matchResult: CandidateJobMatchResult
 ): string {
-  return `Generate JobSpecificOptimizationResult for targetJobId="${escapeXmlTags(job.jobId)}":
+  const compactJob = compactJobContextForPrompt(job);
+  return `Generate JobSpecificOptimizationResult for targetJobId="${escapeXmlTags(String(job.jobId || '').slice(0, 80))}":
 
 <target_job_description>
-${escapeXmlTags(JSON.stringify(job))}
+${escapeXmlTags(JSON.stringify(compactJob))}
 </target_job_description>
 
 <matching_gap_report>
@@ -321,7 +428,15 @@ Return ONLY a valid JobSpecificOptimizationResult JSON object.`;
 
 export const MICRO_REWRITE_SYSTEM_PROMPT = `You are a concise CV Copywriter. Rewrite a single CV block according to the candidate's instruction while strictly preserving factual truthfulness.
 
-${ANTI_INJECTION_RULES}`;
+${ANTI_INJECTION_RULES}
+
+### REQUIRED EXACT JSON OUTPUT SHAPE:
+{
+  "proposedContent": "string (>= 3 chars)",
+  "rationale": "string (>= 5 chars)",
+  "requiresCandidateConfirmation": false,
+  "confirmationPrompt": "string (optional)"
+}`;
 
 export function buildMicroRewriteUserPrompt(params: {
   section: string;
@@ -331,17 +446,17 @@ export function buildMicroRewriteUserPrompt(params: {
   jobTitle?: string;
 }): string {
   return `Rewrite this single CV block:
-Section: ${escapeXmlTags(params.section)}
-${params.jobTitle ? `Target Role: ${escapeXmlTags(params.jobTitle)}` : ''}
+Section: ${escapeXmlTags(String(params.section || '').slice(0, 80))}
+${params.jobTitle ? `Target Role: ${escapeXmlTags(String(params.jobTitle).slice(0, 200))}` : ''}
 
 <original_content>
-${escapeXmlTags(params.currentContent)}
+${escapeXmlTags(String(params.currentContent || '').slice(0, 2000))}
 </original_content>
 
-${params.previousProposal ? `<previous_proposal>\n${escapeXmlTags(params.previousProposal)}\n</previous_proposal>` : ''}
+${params.previousProposal ? `<previous_proposal>\n${escapeXmlTags(params.previousProposal.slice(0, 2000))}\n</previous_proposal>` : ''}
 
 <user_instruction>
-${escapeXmlTags(params.userInstruction || 'Viết lại súc tích, chuyên nghiệp và rõ tác động kỹ thuật hơn.')}
+${escapeXmlTags((params.userInstruction || 'Viết lại súc tích, chuyên nghiệp và rõ tác động kỹ thuật hơn.').slice(0, 1000))}
 </user_instruction>
 
 Return ONLY a SingleBlockRewriteResult JSON object.`;

@@ -1,6 +1,7 @@
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
+import { resolveCorsOrigin } from '../../../shared/response.js';
 
 export interface HealthResponse {
   status: 'UP' | 'DOWN' | 'DEGRADED';
@@ -55,11 +56,13 @@ export const handler = async (
     }
   }
 
+  const allowOrigin = resolveCorsOrigin(event.headers?.origin || event.headers?.Origin);
   return {
     statusCode,
     headers: {
       'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Origin': allowOrigin,
+      ...(allowOrigin !== '*' ? { Vary: 'Origin' } : {}),
       'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token',
       'Access-Control-Allow-Methods': 'GET,OPTIONS'
     },

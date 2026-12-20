@@ -17,7 +17,19 @@ function readLocalEnv(rootDir: string): Record<string, string> {
   return env;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function buildOtpHtml(email: string, otp: string, region: string): string {
+  const safeEmail = escapeHtml(email);
+  const safeOtp = escapeHtml(otp);
+  const safeRegion = escapeHtml(region);
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -58,7 +70,7 @@ function buildOtpHtml(email: string, otp: string, region: string): string {
                       MÃ XÁC THỰC MỘT LẦN (OTP)
                     </div>
                     <div style="font-family:monospace;font-size:38px;font-weight:800;letter-spacing:10px;color:#003e2f;padding:4px 0;">
-                      ${otp}
+                      ${safeOtp}
                     </div>
                     <div style="margin-top:8px;font-size:12px;color:#047857;font-weight:600;">
                       Hiệu lực trong vòng 10 phút
@@ -84,10 +96,10 @@ function buildOtpHtml(email: string, otp: string, region: string): string {
                 CloudJob — Nền tảng Tuyển dụng & Sàng lọc CV
               </div>
               <div style="font-size:11px;color:#94a3b8;line-height:1.5;margin-bottom:12px;">
-                Vận hành trên AWS Serverless • Amazon SES (${region}) • Amazon Bedrock Claude Haiku 4.5
+                Vận hành trên AWS Serverless • Amazon SES (${safeRegion}) • Amazon Bedrock Claude Haiku 4.5
               </div>
               <div style="font-size:11px;color:#94a3b8;">
-                Email được gửi tới ${email}.
+                Email được gửi tới ${safeEmail}.
               </div>
             </td>
           </tr>
@@ -116,6 +128,11 @@ export function sesDevPlugin(rootDir: string): Plugin {
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next) => {
         if (req.url !== '/api/auth/send-ses-otp' || req.method !== 'POST') {
           next();
+          return;
+        }
+        const origin = req.headers.origin;
+        if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+          sendJson(res, 403, { success: false, message: 'Origin is not permitted' });
           return;
         }
 

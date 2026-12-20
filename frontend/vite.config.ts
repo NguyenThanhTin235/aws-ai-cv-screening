@@ -17,7 +17,7 @@ export default defineConfig({
             if (id.includes('recharts') || id.includes('d3-')) {
               return 'charts-vendor';
             }
-            if (id.includes('react-router-dom') || id.includes('react-dom') || id.includes('react')) {
+            if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom)[\\/]/.test(id)) {
               return 'react-vendor';
             }
           }

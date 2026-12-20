@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api } from '../services/api';
 import type { CmsContactData, SiteConfigData, SiteThemeConfig } from '../types';
 
@@ -42,8 +42,27 @@ function resolveFontStack(fontName: string): string {
   return `'${fontName}', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
 }
 
+const SECONDARY_FONT_URLS: Record<string, string> = {
+  'Be Vietnam Pro':
+    'https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap',
+  Inter: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
+  Roboto: 'https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap'
+};
+
+function ensureSecondaryFontLoaded(fontName: string): void {
+  const href = SECONDARY_FONT_URLS[fontName];
+  if (!href || typeof document === 'undefined') return;
+  if (document.head.querySelector(`link[data-cloudjob-font="${fontName}"]`)) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = href;
+  link.setAttribute('data-cloudjob-font', fontName);
+  document.head.appendChild(link);
+}
+
 export function applyThemeToDocument(theme: SiteThemeConfig): void {
   if (typeof document === 'undefined') return;
+  ensureSecondaryFontLoaded(theme.fontFamily);
   const root = document.documentElement;
   const primary = theme.primaryColor || DEFAULT_SITE_CONFIG.theme.primaryColor;
   const accent = theme.accentColor || DEFAULT_SITE_CONFIG.theme.accentColor;
@@ -176,10 +195,13 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     Promise.all([refreshConfig(), refreshContact()]);
   }, [refreshConfig, refreshContact]);
 
+  const value = useMemo(
+    () => ({ config, contact, loading, refreshConfig, refreshContact, applyLocalConfig, applyLocalContact }),
+    [config, contact, loading, refreshConfig, refreshContact, applyLocalConfig, applyLocalContact]
+  );
+
   return (
-    <SiteConfigContext.Provider
-      value={{ config, contact, loading, refreshConfig, refreshContact, applyLocalConfig, applyLocalContact }}
-    >
+    <SiteConfigContext.Provider value={value}>
       {children}
     </SiteConfigContext.Provider>
   );

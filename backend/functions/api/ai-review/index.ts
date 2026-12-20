@@ -12,7 +12,7 @@ import {
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import {
-  requireAuth,
+  requireActiveAuth,
   assertPermission,
   assertCompanyAccess,
   assertJobReadAccess,
@@ -48,6 +48,22 @@ function normalizeId(raw: string, prefix: string): string {
   return raw.startsWith(prefix) ? raw : `${prefix}${raw}`;
 }
 
+const wsClientCache = new Map<string, ApiGatewayManagementApiClient>();
+
+function getWsClient(endpoint: string): ApiGatewayManagementApiClient {
+  let client = wsClientCache.get(endpoint);
+  if (!client) {
+    client = new ApiGatewayManagementApiClient({ endpoint });
+    wsClientCache.set(endpoint, client);
+  }
+  return client;
+}
+
+function isGoneWsError(err: unknown): boolean {
+  const e = err as { name?: string; statusCode?: number; $metadata?: { httpStatusCode?: number } };
+  return e?.name === 'GoneException' || e?.statusCode === 410 || e?.$metadata?.httpStatusCode === 410;
+}
+
 async function pushWsStatusBestEffort(
   ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
   tableName: string,
@@ -63,7 +79,7 @@ async function pushWsStatusBestEffort(
 ) {
   if (!WS_API_ENDPOINT) return;
   try {
-    const wsClient = new ApiGatewayManagementApiClient({ endpoint: WS_API_ENDPOINT });
+    const wsClient = getWsClient(WS_API_ENDPOINT);
     const queryConn = async (pk: string) => {
       const r = await ddb.send(
         new QueryCommand({
@@ -94,7 +110,14 @@ async function pushWsStatusBestEffort(
       Array.from(conns).map((cid) =>
         wsClient
           .send(new PostToConnectionCommand({ ConnectionId: cid, Data: data }))
-          .catch(() => undefined)
+          .catch(async (err: unknown) => {
+            if (isGoneWsError(err)) {
+              await Promise.allSettled([
+                ddb.send(new DeleteCommand({ TableName: tableName, Key: { PK: `WSCONN#${cid}`, SK: 'METADATA' } })),
+                ddb.send(new DeleteCommand({ TableName: tableName, Key: { PK: `WSCONN_COMP#${cid}`, SK: 'METADATA' } }))
+              ]);
+            }
+          })
       )
     );
   } catch {
@@ -118,7 +141,7 @@ export async function handleAiReview(
   try {
     // 1. GET /api/v1/applications/{id}/ai-report
     if (method === 'GET' && path.includes('/applications/') && path.endsWith('/ai-report')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
       const applicationId = normalizeId(rawId, 'app_');
@@ -187,7 +210,7 @@ export async function handleAiReview(
 
     // 2. GET /api/v1/applications/{id}/reviews
     if (method === 'GET' && path.includes('/applications/') && path.endsWith('/reviews')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'applications:read');
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
@@ -240,7 +263,7 @@ export async function handleAiReview(
 
     // 3. POST /api/v1/applications/{id}/reviews (including A2I Manual Review Override)
     if (method === 'POST' && path.includes('/applications/') && path.endsWith('/reviews')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'applications:review');
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
@@ -533,7 +556,7 @@ export async function handleAiReview(
 
     // 4. POST /api/v1/applications/{id}/rescore
     if (method === 'POST' && path.includes('/applications/') && path.endsWith('/rescore')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'applications:rescore');
 
       const rawId = pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '';
@@ -640,7 +663,7 @@ export async function handleAiReview(
 
     // 5. GET /api/v1/jobs/{id}/skill-gap-analytics
     if (method === 'GET' && path.includes('/jobs/') && path.endsWith('/skill-gap-analytics')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'applications:read');
 
       const rawJobId = pathParams.id || path.split('/jobs/')[1]?.split('/')[0] || '';
@@ -713,7 +736,7 @@ export async function handleAiReview(
 
     // 6. POST /api/v1/talent-pool
     if (method === 'POST' && path.endsWith('/talent-pool')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'talent_pool:manage');
 
       if (!event.body) {
@@ -802,7 +825,7 @@ export async function handleAiReview(
 
     // 7. GET /api/v1/talent-pool
     if (method === 'GET' && path.endsWith('/talent-pool')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'talent_pool:manage');
 
       const companyId = event.queryStringParameters?.companyId || user.companyId || '';
@@ -829,7 +852,7 @@ export async function handleAiReview(
 
     // 8. DELETE /api/v1/talent-pool/{candidateId}
     if (method === 'DELETE' && path.includes('/talent-pool/')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'talent_pool:manage');
 
       const candidateId = pathParams.candidateId || path.split('/talent-pool/')[1]?.split('/')[0] || '';
@@ -851,7 +874,7 @@ export async function handleAiReview(
 
     // 9. GET /api/v1/jobs/{id}/talent-rediscovery
     if (method === 'GET' && path.includes('/jobs/') && path.endsWith('/talent-rediscovery')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'talent_pool:manage');
 
       const rawJobId = pathParams.id || path.split('/jobs/')[1]?.split('/')[0] || '';
@@ -917,7 +940,7 @@ export async function handleAiReview(
 
     // 10. POST /api/v1/talent-pool/{candidateId}/invite
     if (method === 'POST' && path.includes('/talent-pool/') && path.endsWith('/invite')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'talent_pool:manage');
 
       const candidateId = pathParams.candidateId || path.split('/talent-pool/')[1]?.split('/')[0] || '';

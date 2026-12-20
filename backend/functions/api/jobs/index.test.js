@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { handler } = require('../../../dist/functions/api/jobs/index.js');
+const { handleJobs } = require('../../../dist/functions/api/jobs/index.js');
+
+const emptyDdb = { async send() { return {}; } };
 
 test('POST /api/v1/jobs rejects unauthenticated requests', async () => {
   const event = {
@@ -9,7 +11,7 @@ test('POST /api/v1/jobs rejects unauthenticated requests', async () => {
     body: JSON.stringify({ title: 'DevOps Engineer' })
   };
 
-  const response = await handler(event);
+  const response = await handleJobs(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 401);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.success, false);
@@ -27,7 +29,7 @@ test('POST /api/v1/jobs rejects candidate role (requires recruiter)', async () =
     body: JSON.stringify({ title: 'DevOps Engineer' })
   };
 
-  const response = await handler(event);
+  const response = await handleJobs(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 403);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'FORBIDDEN');
@@ -55,7 +57,7 @@ test('POST /api/v1/jobs rejects invalid Rubric weights not summing to 100', asyn
     })
   };
 
-  const response = await handler(event);
+  const response = await handleJobs(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 400);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'BAD_REQUEST');
@@ -78,9 +80,56 @@ test('POST /api/v1/jobs enforces company isolation (Anti-IDOR)', async () => {
     })
   };
 
-  const response = await handler(event);
+  const response = await handleJobs(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 403);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'FORBIDDEN');
   assert.ok(body.error.message.includes('IDOR Guard'));
+});
+
+test('GET /api/v1/jobs/{id} strips createdByEmail for public callers and hides unapproved jobs anonymously', async () => {
+  const approvedJobDdb = {
+    async send() {
+      return {
+        Item: {
+          PK: 'JOB#job_pub_1',
+          SK: 'METADATA',
+          jobId: 'job_pub_1',
+          companyId: 'comp_1',
+          title: 'Cloud Architect',
+          moderationStatus: 'APPROVED',
+          createdByEmail: 'recruiter-secret@company.vn'
+        }
+      };
+    }
+  };
+  const pubRes = await handleJobs(
+    { httpMethod: 'GET', path: '/api/v1/jobs/job_pub_1', pathParameters: { id: 'job_pub_1' } },
+    { docClient: approvedJobDdb, tableName: 'test-table' }
+  );
+  assert.strictEqual(pubRes.statusCode, 200);
+  const pubBody = JSON.parse(pubRes.body);
+  assert.strictEqual(pubBody.data.createdByEmail, undefined);
+  assert.strictEqual(pubBody.data.title, 'Cloud Architect');
+
+  const pendingJobDdb = {
+    async send() {
+      return {
+        Item: {
+          PK: 'JOB#job_pend_1',
+          SK: 'METADATA',
+          jobId: 'job_pend_1',
+          companyId: 'comp_1',
+          title: 'Pending Job',
+          moderationStatus: 'PENDING',
+          createdByEmail: 'recruiter-secret@company.vn'
+        }
+      };
+    }
+  };
+  const pendRes = await handleJobs(
+    { httpMethod: 'GET', path: '/api/v1/jobs/job_pend_1', pathParameters: { id: 'job_pend_1' } },
+    { docClient: pendingJobDdb, tableName: 'test-table' }
+  );
+  assert.strictEqual(pendRes.statusCode, 404);
 });

@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { handler } = require('../../../dist/functions/api/users/index.js');
+const { handleUsers } = require('../../../dist/functions/api/users/index.js');
+
+const emptyDdb = { async send() { return {}; } };
 
 test('GET /api/v1/users/me rejects unauthenticated requests', async () => {
   const event = {
@@ -8,7 +10,7 @@ test('GET /api/v1/users/me rejects unauthenticated requests', async () => {
     path: '/api/v1/users/me'
   };
 
-  const response = await handler(event);
+  const response = await handleUsers(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 401);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.success, false);
@@ -26,7 +28,7 @@ test('GET /api/v1/users/me returns profile for authenticated user', async () => 
     }
   };
 
-  const response = await handler(event);
+  const response = await handleUsers(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 200);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.success, true);
@@ -45,7 +47,7 @@ test('GET /api/v1/users/me/cvs rejects recruiter role (candidate only)', async (
     }
   };
 
-  const response = await handler(event);
+  const response = await handleUsers(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 403);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'FORBIDDEN');

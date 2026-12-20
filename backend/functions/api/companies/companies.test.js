@@ -157,6 +157,24 @@ test('BR-RBAC-04 allows demoting an owner when another active owner remains', as
   assert.equal(tx.input.TransactItems[0].Update.ExpressionAttributeValues[':role'], 'hiring_manager');
 });
 
+test('Company creation atomically stores the company name on the owner profile', async () => {
+  const ddb = makeDdb({ profiles: [makeProfile('owner-1', undefined, undefined)] });
+  const response = await handleCompanies(
+    makeEvent('POST', '/api/v1/companies', 'owner-1', undefined, {
+      companyName: 'Techcombank', companyScale: '100 - 500 nhân viên'
+    }),
+    { docClient: ddb, tableName: 'test-table' }
+  );
+
+  assert.equal(response.statusCode, 201);
+  const tx = ddb.commands.find((command) => command.constructor.name === 'TransactWriteCommand');
+  assert.ok(tx);
+  const profileUpdate = tx.input.TransactItems.find((item) => item.Update?.Key?.PK === 'USER#owner-1').Update;
+  assert.match(profileUpdate.UpdateExpression, /companyName = :companyName/);
+  assert.equal(profileUpdate.ExpressionAttributeValues[':companyName'], 'Techcombank');
+  assert.equal(JSON.parse(response.body).data.companyName, 'Techcombank');
+});
+
 test('Company profile update only writes whitelisted fields', async () => {
   const ddb = makeDdb({ profiles: [makeProfile('owner-1')] });
   const response = await handleCompanies(

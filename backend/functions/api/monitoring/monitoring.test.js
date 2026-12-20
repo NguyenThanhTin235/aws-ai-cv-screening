@@ -230,3 +230,39 @@ test('AI pipeline summary queries custom metrics with their emitted step dimensi
     BedrockLatencyMs: { Stage: 'dev', PipelineStep: 'BedrockScore' }
   });
 });
+
+test('CloudTrail cache key quantizes timestamps so consecutive default requests hit cache, and ops-audit uses GSIs', async () => {
+  clearMonitoringMemoryCache();
+  let ctCalls = 0;
+  const queries = [];
+  const deps = {
+    ...depsBase('monitor-phase1-cache-gsi'),
+    docClient: {
+      send: async (cmd) => {
+        if (cmd.constructor.name === 'QueryCommand') {
+          queries.push(cmd.input);
+          return { Items: [{ auditId: 'aud_1', action: 'DLQ_REDRIVE', actorId: 'ops_1' }] };
+        }
+        return {};
+      }
+    },
+    cloudTrailClient: {
+      send: async () => {
+        ctCalls += 1;
+        return { Events: [] };
+      }
+    }
+  };
+
+  await handleMonitoring(event('GET', 'security/cloudtrail', null), deps);
+  await new Promise((r) => setTimeout(r, 25));
+  await handleMonitoring(event('GET', 'security/cloudtrail', null), deps);
+  assert.equal(ctCalls, 1);
+
+  await handleMonitoring(event('GET', 'ops-audit', null, { action: 'DLQ_REDRIVE' }), deps);
+  await handleMonitoring(event('GET', 'ops-audit', null, { actorId: 'ops_1' }), deps);
+  assert.equal(queries[0].IndexName, 'GSI1');
+  assert.equal(queries[0].ExpressionAttributeValues[':pk'], 'OPS_ACTION#DLQ_REDRIVE');
+  assert.equal(queries[1].IndexName, 'GSI2');
+  assert.equal(queries[1].ExpressionAttributeValues[':pk'], 'ACTOR#ops_1');
+});

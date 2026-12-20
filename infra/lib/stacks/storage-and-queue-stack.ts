@@ -41,6 +41,7 @@ export class StorageAndQueueStack extends cdk.Stack {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       encryption: s3.BucketEncryption.KMS,
       encryptionKey: this.encryptionKey,
+      bucketKeyEnabled: true,
       enforceSSL: true,
       versioned: true,
       cors: [
@@ -71,6 +72,14 @@ export class StorageAndQueueStack extends cdk.Stack {
           id: 'ExpireProcessedCVsAfter90Days',
           prefix: 'verified/',
           expiration: cdk.Duration.days(90)
+        },
+        {
+          id: 'ExpireNoncurrentVersions',
+          noncurrentVersionExpiration: cdk.Duration.days(30)
+        },
+        {
+          id: 'CleanupExpiredDeleteMarkers',
+          expiredObjectDeleteMarker: true
         }
       ],
       removalPolicy: config.removalPolicy,

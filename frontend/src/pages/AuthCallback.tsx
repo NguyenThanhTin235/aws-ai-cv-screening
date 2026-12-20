@@ -29,6 +29,18 @@ export const AuthCallback: React.FC = () => {
       return;
     }
 
+    const returnedState = searchParams.get('state') || '';
+    const expectedState =
+      sessionStorage.getItem('cognito_oauth_state') ||
+      localStorage.getItem('cognito_oauth_state') ||
+      '';
+    if (expectedState && returnedState !== expectedState) {
+      setErrorMsg(
+        'Trạng thái phiên OAuth không khớp (state mismatch). Vui lòng quay lại trang đăng nhập và thử lại.'
+      );
+      return;
+    }
+
     // Guard against React StrictMode running useEffect twice concurrently
     // Authorization code is strictly single-use; exchanging twice yields 'invalid_grant'
     if (isExchangingRef.current) {
@@ -83,6 +95,8 @@ export const AuthCallback: React.FC = () => {
       .then((tokens) => {
         sessionStorage.removeItem('cognito_pkce_verifier');
         localStorage.removeItem('cognito_pkce_verifier');
+        sessionStorage.removeItem('cognito_oauth_state');
+        localStorage.removeItem('cognito_oauth_state');
 
         // Decode ID token to extract profile claims
         let email = '';

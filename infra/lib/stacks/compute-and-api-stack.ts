@@ -36,13 +36,16 @@ export interface ComputeAndApiStackProps extends cdk.StackProps {
 export class ComputeAndApiStack extends cdk.Stack {
   public readonly restApi: apigateway.RestApi;
   public readonly authorizer: apigateway.CognitoUserPoolsAuthorizer;
-  public readonly healthFunction: lambda.Function;
+  public readonly healthFunction: nodejs.NodejsFunction;
   public readonly jobsFunction: lambda.Function;
   public readonly companiesFunction: lambda.Function;
   public readonly applicationsFunction: lambda.Function;
   public readonly usersFunction: lambda.Function;
   public readonly aiReviewFunction: nodejs.NodejsFunction;
   public readonly cvAssistantFunction: nodejs.NodejsFunction;
+  public readonly cvAnalysisWorkerFunction: nodejs.NodejsFunction;
+  public readonly cvAnalysisQueue: sqs.Queue;
+  public readonly cvAnalysisDlq: sqs.Queue;
   public readonly privacyFunction: nodejs.NodejsFunction;
   public readonly dsrAnonymizeFunction: nodejs.NodejsFunction;
   public readonly adminFunction: nodejs.NodejsFunction;
@@ -57,8 +60,12 @@ export class ComputeAndApiStack extends cdk.Stack {
     super(scope, id, props);
 
     const { config, userPool, mainTable, quarantineBucket } = props;
+    const backendDir = path.join(__dirname, '../../../backend');
     const responseCorsEnvironment: Record<string, string> = config.stage === 'prod'
-      ? { CORS_ALLOW_ORIGIN: config.corsAllowedOrigins[0] || '' }
+      ? {
+          CORS_ALLOW_ORIGIN: config.corsAllowedOrigins[0] || '',
+          CORS_ALLOWED_ORIGINS: config.corsAllowedOrigins.join(',')
+        }
       : {};
 
     // 1. Amazon API Gateway REST API (Pure Serverless - Zero VPC)
@@ -68,7 +75,9 @@ export class ComputeAndApiStack extends cdk.Stack {
       cloudWatchRole: false,
       deployOptions: {
         stageName: config.stage,
-        metricsEnabled: true
+        metricsEnabled: true,
+        throttlingRateLimit: 100,
+        throttlingBurstLimit: 200
       },
       defaultCorsPreflightOptions: {
         allowOrigins: config.corsAllowedOrigins,
@@ -115,15 +124,21 @@ export class ComputeAndApiStack extends cdk.Stack {
     });
 
     // 3. Health Check Lambda Function
-    this.healthFunction = new lambda.Function(this, 'HealthCheckFunction', {
+    this.healthFunction = new nodejs.NodejsFunction(this, 'HealthCheckFunction', {
       functionName: `${config.projectName}-${config.stage}-health-check`,
       runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'index.handler',
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, '../../../backend/functions/api/health')
-      ),
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/health/index.ts'),
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node20',
+        externalModules: ['@aws-sdk/*']
+      },
       environment: {
         ...responseCorsEnvironment,
         STAGE: config.stage,
@@ -158,14 +173,24 @@ export class ComputeAndApiStack extends cdk.Stack {
       }
     );
 
-    const backendDistPath = path.join(__dirname, '../../../backend/dist');
+    const commonApiNodeProps = {
+      runtime: lambda.Runtime.NODEJS_20_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      bundling: {
+        minify: true,
+        sourceMap: false,
+        target: 'node20',
+        externalModules: ['@aws-sdk/*']
+      }
+    };
 
     // 4.1 Jobs Lambda Function
-    this.jobsFunction = new lambda.Function(this, 'JobsFunction', {
+    this.jobsFunction = new nodejs.NodejsFunction(this, 'JobsFunction', {
+      ...commonApiNodeProps,
       functionName: `${config.projectName}-${config.stage}-jobs`,
-      runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'functions/api/jobs/index.handler',
-      code: lambda.Code.fromAsset(backendDistPath),
+      entry: path.join(backendDir, 'functions/api/jobs/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 512,
       environment: {
@@ -178,11 +203,10 @@ export class ComputeAndApiStack extends cdk.Stack {
     mainTable.grantReadWriteData(this.jobsFunction);
 
     // 4.2 Companies Lambda Function
-    this.companiesFunction = new lambda.Function(this, 'CompaniesFunction', {
+    this.companiesFunction = new nodejs.NodejsFunction(this, 'CompaniesFunction', {
+      ...commonApiNodeProps,
       functionName: `${config.projectName}-${config.stage}-companies`,
-      runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'functions/api/companies/index.handler',
-      code: lambda.Code.fromAsset(backendDistPath),
+      entry: path.join(backendDir, 'functions/api/companies/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
       environment: {
@@ -195,11 +219,10 @@ export class ComputeAndApiStack extends cdk.Stack {
     mainTable.grantReadWriteData(this.companiesFunction);
 
     // 4.3 Applications Lambda Function (Step 1-2-3 Upload Quarantine & Submit)
-    this.applicationsFunction = new lambda.Function(this, 'ApplicationsFunction', {
+    this.applicationsFunction = new nodejs.NodejsFunction(this, 'ApplicationsFunction', {
+      ...commonApiNodeProps,
       functionName: `${config.projectName}-${config.stage}-applications`,
-      runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'functions/api/applications/index.handler',
-      code: lambda.Code.fromAsset(backendDistPath),
+      entry: path.join(backendDir, 'functions/api/applications/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 512,
       environment: {
@@ -214,8 +237,14 @@ export class ComputeAndApiStack extends cdk.Stack {
       }
     });
     mainTable.grantReadWriteData(this.applicationsFunction);
-    quarantineBucket.grantPut(this.applicationsFunction);
-    quarantineBucket.grantRead(this.applicationsFunction);
+    quarantineBucket.grantPut(this.applicationsFunction, 'quarantine/*');
+    quarantineBucket.grantPut(this.applicationsFunction, 'submitted-snapshots/*');
+    quarantineBucket.grantPut(this.applicationsFunction, 'verified/*');
+    quarantineBucket.grantRead(this.applicationsFunction, 'quarantine/*');
+    quarantineBucket.grantRead(this.applicationsFunction, 'submitted-snapshots/*');
+    quarantineBucket.grantRead(this.applicationsFunction, 'verified/*');
+    quarantineBucket.grantRead(this.applicationsFunction, 'cv-vault/*');
+    quarantineBucket.grantRead(this.applicationsFunction, 'cv-artifacts/vault/*');
     if (props.encryptionKey) {
       props.encryptionKey.grantEncryptDecrypt(this.applicationsFunction);
     }
@@ -234,11 +263,10 @@ export class ComputeAndApiStack extends cdk.Stack {
     );
 
     // 4.4 Users & Profiles Lambda Function
-    this.usersFunction = new lambda.Function(this, 'UsersFunction', {
+    this.usersFunction = new nodejs.NodejsFunction(this, 'UsersFunction', {
+      ...commonApiNodeProps,
       functionName: `${config.projectName}-${config.stage}-users`,
-      runtime: lambda.Runtime.NODEJS_20_X,
-      handler: 'functions/api/users/index.handler',
-      code: lambda.Code.fromAsset(backendDistPath),
+      entry: path.join(backendDir, 'functions/api/users/index.ts'),
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
       environment: {
@@ -264,7 +292,6 @@ export class ComputeAndApiStack extends cdk.Stack {
     }
 
     // 4.5 AI Review, Rescore & Talent Pool Lambda Function (NodejsFunction with esbuild for Zod)
-    const backendDir = path.join(__dirname, '../../../backend');
     this.aiReviewFunction = new nodejs.NodejsFunction(this, 'AiReviewFunction', {
       functionName: `${config.projectName}-${config.stage}-ai-review`,
       runtime: lambda.Runtime.NODEJS_20_X,
@@ -320,6 +347,22 @@ export class ComputeAndApiStack extends cdk.Stack {
       })
     );
 
+    // General CV analysis is queued so Textract and Bedrock work cannot exceed the REST API integration timeout.
+    const cvAnalysisQueueEncryptionProps = props.encryptionKey
+      ? { encryption: sqs.QueueEncryption.KMS, encryptionMasterKey: props.encryptionKey }
+      : { encryption: sqs.QueueEncryption.SQS_MANAGED };
+    this.cvAnalysisDlq = new sqs.Queue(this, 'CvAnalysisDlq', {
+      queueName: `${config.projectName}-${config.stage}-cv-analysis-dlq`,
+      retentionPeriod: cdk.Duration.days(14),
+      ...cvAnalysisQueueEncryptionProps
+    });
+    this.cvAnalysisQueue = new sqs.Queue(this, 'CvAnalysisQueue', {
+      queueName: `${config.projectName}-${config.stage}-cv-analysis-queue`,
+      visibilityTimeout: cdk.Duration.seconds(1800),
+      deadLetterQueue: { queue: this.cvAnalysisDlq, maxReceiveCount: 3 },
+      ...cvAnalysisQueueEncryptionProps
+    });
+
     // 4.5b Candidate AI CV Assistant Lambda Function (General Improvement, Job Matching, Job Optimization, Versioning & PDF)
     this.cvAssistantFunction = new nodejs.NodejsFunction(this, 'CvAssistantFunction', {
       functionName: `${config.projectName}-${config.stage}-cv-assistant`,
@@ -345,6 +388,7 @@ export class ComputeAndApiStack extends cdk.Stack {
         PROJECT_NAME: config.projectName,
         TABLE_NAME: mainTable.tableName,
         QUARANTINE_BUCKET: quarantineBucket.bucketName,
+        CV_ANALYSIS_QUEUE_URL: this.cvAnalysisQueue.queueUrl,
         WS_API_ENDPOINT: props.webSocketCallbackUrl || '',
         BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
       }
@@ -387,6 +431,63 @@ export class ComputeAndApiStack extends cdk.Stack {
         resources: [props.webSocketManagementApiArn]
       })
     );
+    this.cvAnalysisQueue.grantSendMessages(this.cvAssistantFunction);
+
+    this.cvAnalysisWorkerFunction = new nodejs.NodejsFunction(this, 'CvAnalysisWorkerFunction', {
+      functionName: `${config.projectName}-${config.stage}-cv-analysis-worker`,
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      projectRoot: backendDir,
+      depsLockFilePath: path.join(backendDir, 'package-lock.json'),
+      entry: path.join(backendDir, 'functions/api/cv-assistant/index.ts'),
+      handler: 'cvAnalysisWorker',
+      timeout: cdk.Duration.seconds(300),
+      memorySize: 1024,
+      logGroup: new logs.LogGroup(this, 'CvAnalysisWorkerLogGroup', {
+        retention: logs.RetentionDays.TWO_WEEKS,
+        removalPolicy: config.removalPolicy
+      }),
+      bundling: { minify: true, sourceMap: false, target: 'node22' },
+      environment: {
+        ...responseCorsEnvironment,
+        STAGE: config.stage,
+        PROJECT_NAME: config.projectName,
+        TABLE_NAME: mainTable.tableName,
+        QUARANTINE_BUCKET: quarantineBucket.bucketName,
+        WS_API_ENDPOINT: props.webSocketCallbackUrl || '',
+        BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
+      }
+    });
+    mainTable.grantReadWriteData(this.cvAnalysisWorkerFunction);
+    quarantineBucket.grantRead(this.cvAnalysisWorkerFunction, 'cv-vault/*');
+    quarantineBucket.grantRead(this.cvAnalysisWorkerFunction, 'quarantine/vault/*');
+    quarantineBucket.grantRead(this.cvAnalysisWorkerFunction, 'cv-artifacts/vault/*');
+    quarantineBucket.grantPut(this.cvAnalysisWorkerFunction, 'cv-artifacts/vault/*');
+    if (props.encryptionKey) props.encryptionKey.grantEncryptDecrypt(this.cvAnalysisWorkerFunction);
+    this.cvAnalysisWorkerFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowTextractCvAnalysisWorker',
+      actions: ['textract:DetectDocumentText', 'textract:StartDocumentTextDetection', 'textract:GetDocumentTextDetection'],
+      resources: ['*']
+    }));
+    this.cvAnalysisWorkerFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowBedrockCvAnalysisWorker',
+      actions: ['bedrock:InvokeModel'],
+      resources: [
+        `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0`,
+        'arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0',
+        'arn:aws:bedrock:*::foundation-model/anthropic.claude-3-haiku-20240307-v1:0'
+      ]
+    }));
+    this.cvAnalysisWorkerFunction.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'AllowWebSocketPushCvAnalysisWorker',
+      actions: ['execute-api:ManageConnections'],
+      resources: [props.webSocketManagementApiArn]
+    }));
+    this.cvAnalysisWorkerFunction.addEventSource(new SqsEventSource(this.cvAnalysisQueue, {
+      batchSize: 1,
+      maxConcurrency: 5,
+      reportBatchItemFailures: true
+    }));
 
     // 4.6 DSR Anonymization Worker Lambda (Strict Least Privilege: S3 Delete + Cognito Disable)
     this.dsrAnonymizeFunction = new nodejs.NodejsFunction(this, 'DsrAnonymizeFunction', {
@@ -411,13 +512,30 @@ export class ComputeAndApiStack extends cdk.Stack {
     mainTable.grantReadWriteData(this.dsrAnonymizeFunction);
     quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'quarantine/*');
     quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'verified/*');
+    quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'submitted-snapshots/*');
+    quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'cv-vault/*');
+    quarantineBucket.grantDelete(this.dsrAnonymizeFunction, 'cv-artifacts/vault/*');
+    this.dsrAnonymizeFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowDsrDeleteObjectVersions',
+        actions: ['s3:DeleteObjectVersion', 's3:ListBucketVersions'],
+        resources: [
+          quarantineBucket.bucketArn,
+          quarantineBucket.arnForObjects('quarantine/*'),
+          quarantineBucket.arnForObjects('verified/*'),
+          quarantineBucket.arnForObjects('submitted-snapshots/*'),
+          quarantineBucket.arnForObjects('cv-vault/*'),
+          quarantineBucket.arnForObjects('cv-artifacts/vault/*')
+        ]
+      })
+    );
     if (props.encryptionKey) {
       props.encryptionKey.grantEncryptDecrypt(this.dsrAnonymizeFunction);
     }
     this.dsrAnonymizeFunction.addToRolePolicy(
       new iam.PolicyStatement({
         sid: 'AllowCognitoDisableForDsr',
-        actions: ['cognito-idp:AdminDisableUser', 'cognito-idp:ListUsers'],
+        actions: ['cognito-idp:AdminDisableUser', 'cognito-idp:AdminUserGlobalSignOut', 'cognito-idp:ListUsers'],
         resources: [userPool.userPoolArn]
       })
     );
@@ -443,15 +561,26 @@ export class ComputeAndApiStack extends cdk.Stack {
     mainTable.grantReadWriteData(this.privacyFunction);
 
     // Centralized notification queue is defined before Admin handlers so queue metadata can be injected safely.
+    const queueKmsProps = props.encryptionKey
+      ? { encryption: sqs.QueueEncryption.KMS, encryptionMasterKey: props.encryptionKey }
+      : {};
     this.notificationDlq = new sqs.Queue(this, 'NotificationDlq', {
       queueName: `${config.projectName}-${config.stage}-notification-dlq`,
-      retentionPeriod: cdk.Duration.days(14)
+      retentionPeriod: cdk.Duration.days(14),
+      ...queueKmsProps
     });
     this.notificationQueue = new sqs.Queue(this, 'NotificationQueue', {
       queueName: `${config.projectName}-${config.stage}-notification-queue`,
-      visibilityTimeout: cdk.Duration.seconds(60),
-      deadLetterQueue: { queue: this.notificationDlq, maxReceiveCount: 3 }
+      visibilityTimeout: cdk.Duration.seconds(180),
+      deadLetterQueue: { queue: this.notificationDlq, maxReceiveCount: 3 },
+      ...queueKmsProps
     });
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(this.jobsFunction);
+      props.encryptionKey.grantEncryptDecrypt(this.companiesFunction);
+      props.encryptionKey.grantEncryptDecrypt(this.aiReviewFunction);
+      props.encryptionKey.grantEncryptDecrypt(this.privacyFunction);
+    }
 
     // 4.8 Admin Portal Lambda (Moderation, DLQ Redrive, DSR Approval, Overview)
     this.adminFunction = new nodejs.NodejsFunction(this, 'AdminFunction', {
@@ -553,7 +682,7 @@ export class ComputeAndApiStack extends cdk.Stack {
 
     const monitoredLambdaNames = [
       this.healthFunction, this.jobsFunction, this.companiesFunction, this.applicationsFunction, this.usersFunction,
-      this.aiReviewFunction, this.cvAssistantFunction, this.privacyFunction, this.dsrAnonymizeFunction, this.adminFunction,
+      this.aiReviewFunction, this.cvAssistantFunction, this.cvAnalysisWorkerFunction, this.privacyFunction, this.dsrAnonymizeFunction, this.adminFunction,
       this.accountsFunction,
       ...(props.monitoredPipelineFunctions || [])
     ].map((fn) => fn.functionName).join(',');
@@ -886,6 +1015,9 @@ export class ComputeAndApiStack extends cdk.Stack {
       }
     });
     mainTable.grantReadWriteData(notificationDispatcherFn);
+    if (props.encryptionKey) {
+      props.encryptionKey.grantEncryptDecrypt(notificationDispatcherFn);
+    }
     notificationDispatcherFn.addToRolePolicy(
       new iam.PolicyStatement({
         sid: 'AllowNotificationDispatcherSes',
@@ -903,7 +1035,8 @@ export class ComputeAndApiStack extends cdk.Stack {
     notificationDispatcherFn.addEventSource(
       new SqsEventSource(notificationQueue, {
         batchSize: 10,
-        reportBatchItemFailures: true
+        reportBatchItemFailures: true,
+        maxConcurrency: 5
       })
     );
 
@@ -972,10 +1105,36 @@ export class ComputeAndApiStack extends cdk.Stack {
     }
 
     // 6. Amazon CloudFront Distribution (Edge CDN Ingress)
+    const apiOrigin = new origins.RestApiOrigin(this.restApi);
+    const publicApiCachePolicy = new cloudfront.CachePolicy(this, 'PublicApiCachePolicy', {
+      cachePolicyName: `${config.projectName}-${config.stage}-public-api-cache`,
+      defaultTtl: cdk.Duration.seconds(30),
+      minTtl: cdk.Duration.seconds(0),
+      maxTtl: cdk.Duration.seconds(60),
+      queryStringBehavior: cloudfront.CacheQueryStringBehavior.all(),
+      headerBehavior: cloudfront.CacheHeaderBehavior.allowList(
+        'Origin',
+        'Access-Control-Request-Headers',
+        'Access-Control-Request-Method'
+      ),
+      enableAcceptEncodingGzip: true,
+      enableAcceptEncodingBrotli: true
+    });
+    const publicApiBehavior: cloudfront.BehaviorOptions = {
+      origin: apiOrigin,
+      viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
+      cachePolicy: publicApiCachePolicy,
+      originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+      ...(config.stage === 'prod'
+        ? {}
+        : { responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.CORS_ALLOW_ALL_ORIGINS })
+    };
+
     this.distribution = new cloudfront.Distribution(this, 'ApiDistribution', {
       comment: `${config.projectName}-${config.stage}-edge-cdn`,
       defaultBehavior: {
-        origin: new origins.RestApiOrigin(this.restApi),
+        origin: apiOrigin,
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
@@ -983,6 +1142,10 @@ export class ComputeAndApiStack extends cdk.Stack {
         ...(config.stage === 'prod' ? {} : {
         responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.CORS_ALLOW_ALL_ORIGINS
       })
+      },
+      additionalBehaviors: {
+        'api/v1/jobs': publicApiBehavior,
+        'api/v1/public/*': publicApiBehavior
       }
     });
 

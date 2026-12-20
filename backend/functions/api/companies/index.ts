@@ -508,10 +508,10 @@ export async function handleCompanies(
             { Update: {
               TableName: tableName,
               Key: { PK: `USER#${user.userId}`, SK: 'PROFILE' },
-              UpdateExpression: 'SET companyId = :companyId, companyRole = :companyRole, GSI2PK = :gsi2pk, GSI2SK = :gsi2sk, tokenVersion = if_not_exists(tokenVersion, :zero) + :one, updatedAt = :now',
+              UpdateExpression: 'SET companyId = :companyId, companyName = :companyName, companyRole = :companyRole, GSI2PK = :gsi2pk, GSI2SK = :gsi2sk, tokenVersion = if_not_exists(tokenVersion, :zero) + :one, updatedAt = :now',
               ConditionExpression: 'attribute_not_exists(companyId)',
               ExpressionAttributeValues: {
-                ':companyId': companyId, ':companyRole': 'company_owner',
+                ':companyId': companyId, ':companyName': companyName, ':companyRole': 'company_owner',
                 ':gsi2pk': `COMPANY#${companyId}`, ':gsi2sk': `MEMBER#${user.userId}`,
                 ':zero': 0, ':one': 1, ':now': now
               }

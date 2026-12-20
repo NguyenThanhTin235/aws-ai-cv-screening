@@ -1,43 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../services/api';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import type { CmsContactData } from '../types';
 import '../styles/cms-pages.css';
 
 export const ContactPage: React.FC = () => {
-  const { contact: sharedContact, applyLocalContact } = useSiteConfig();
-  const [contact, setContact] = useState<CmsContactData>(sharedContact);
-  const [loading, setLoading] = useState(false);
+  const { contact } = useSiteConfig();
 
   const [fullName, setFullName] = useState('');
   const [senderEmail, setSenderEmail] = useState('');
   const [topic, setTopic] = useState('Hỗ trợ ứng viên');
   const [message, setMessage] = useState('');
   const [submitted, setSubmitted] = useState(false);
-
-  useEffect(() => {
-    setContact(sharedContact);
-  }, [sharedContact]);
-
-  useEffect(() => {
-    let mounted = true;
-    api
-      .getPublicContactPage()
-      .then((res) => {
-        if (mounted && res) {
-          applyLocalContact(res);
-          setContact((prev) => ({ ...prev, ...res }));
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [applyLocalContact]);
 
   const handleInquirySubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,11 +35,7 @@ export const ContactPage: React.FC = () => {
       </section>
 
       <main className="cms-container">
-        {loading ? (
-          <div className="cms-card" style={{ textAlign: 'center', color: '#64748b' }}>
-            Đang tải thông tin liên hệ...
-          </div>
-        ) : (
+        {(
           <div className="cms-contact-grid">
             {/* Left: Official Contact Channels */}
             <div className="cms-card">

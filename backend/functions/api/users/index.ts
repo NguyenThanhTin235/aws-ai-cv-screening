@@ -19,9 +19,11 @@ import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { PERMISSION_CATALOG, resolveEffectivePermissions, toCoarseRole, type AccountStatus, type CompanyRole, type PlatformRole, type Permission } from '../../../shared/rbac/permissions.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
 import {
-  requireAuth,
-  assertRole,
-  AuthError
+  requireActiveAuth,
+  assertPermission,
+  assertCandidateOwnership,
+  AuthError,
+  type AuthUser
 } from '../../../shared/tenant-guard.js';
 
 const region = process.env.AWS_REGION || 'us-east-1';
@@ -59,6 +61,12 @@ export interface UserProfileEntity {
   updatedAt: string;
 }
 
+function assertCvVaultAccess(user: AuthUser): void {
+  if (user.platformRole !== 'super_admin') {
+    assertPermission(user, 'candidate:cv_vault');
+  }
+}
+
 export async function handleUsers(
   event: APIGatewayProxyEvent,
   deps: UsersDeps = {}
@@ -75,7 +83,7 @@ export async function handleUsers(
   const pathParams = event.pathParameters || {};
 
   try {
-    const user = requireAuth(event);
+    const user = await requireActiveAuth(event, ddb, tableName);
 
     if (method === 'GET' && path.endsWith('/users/me/permissions')) {
       const [profileRes, platformRoleRes, companyRoleRes] = await Promise.all([
@@ -102,6 +110,7 @@ export async function handleUsers(
         userId: user.userId,
         email: String(profile?.email || user.email),
         fullName: String(profile?.fullName || user.fullName || ''),
+        companyName: String(profile?.companyName || '') || undefined,
         role: toCoarseRole(platformRole),
         platformRole,
         companyId: String(profile?.companyId || user.companyId || '') || undefined,
@@ -225,7 +234,7 @@ export async function handleUsers(
 
     // 3. POST /api/v1/users/me/cvs/upload-url (Presigned PUT URL for Candidate CV Vault)
     if (method === 'POST' && path.endsWith('/users/me/cvs/upload-url')) {
-      assertRole(user, ['candidate', 'admin']);
+      assertCvVaultAccess(user);
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu tải lên CV', 400);
       }
@@ -267,6 +276,7 @@ export async function handleUsers(
         Bucket: bucketName,
         Key: s3Key,
         ContentType: 'application/pdf',
+        ContentLength: fileSize,
         Metadata: {
           'candidate-id': user.userId,
           'document-id': documentId,
@@ -285,7 +295,7 @@ export async function handleUsers(
 
     // 4. GET /api/v1/users/me/cvs (Candidate's CV Vault)
     if (method === 'GET' && path.endsWith('/users/me/cvs')) {
-      assertRole(user, ['candidate', 'admin']);
+      assertCvVaultAccess(user);
 
       const res = await ddb.send(
         new QueryCommand({
@@ -303,7 +313,7 @@ export async function handleUsers(
 
     // 5. POST /api/v1/users/me/cvs (Save CV to Vault & initialize v0001 ORIGINAL)
     if (method === 'POST' && path.endsWith('/users/me/cvs')) {
-      assertRole(user, ['candidate', 'admin']);
+      assertCvVaultAccess(user);
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu thông tin CV (body empty)', 400);
@@ -312,35 +322,62 @@ export async function handleUsers(
       const body = JSON.parse(event.body) as Record<string, unknown>;
       const cvId = `cv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const now = new Date().toISOString();
-      const rawS3Key = String(body.s3Key || '');
-      const documentId = String(body.documentId || `doc_${Date.now()}`);
+      const rawS3Key = String(body.s3Key || '').trim();
+      const rawDocumentId = String(body.documentId || '').trim();
       const fileName = String(body.fileName || 'resume.pdf');
       const fileSize = Number(body.fileSize || 0);
       const isDefault = Boolean(body.isDefault);
 
-      const isRealQuarantineUpload = rawS3Key.startsWith(`quarantine/vault/${user.userId}/`);
-      let finalOriginalKey = rawS3Key || `cv-vault/${user.userId}/${cvId}/v0001_original.pdf`;
-
-      if (isRealQuarantineUpload) {
-        try {
-          await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: rawS3Key }));
-        } catch {
-          return errorResponse(
-            'BAD_REQUEST',
-            'Tệp CV chưa được tải lên S3 Quarantine. Vui lòng thử tải lên lại.',
-            400
-          );
-        }
-
-        finalOriginalKey = `cv-vault/${user.userId}/${cvId}/v0001_original.pdf`;
-        await s3.send(
-          new CopyObjectCommand({
-            Bucket: bucketName,
-            CopySource: `${bucketName}/${rawS3Key}`,
-            Key: finalOriginalKey
-          })
+      if (!rawS3Key) {
+        return errorResponse('BAD_REQUEST', 'Thiếu đường dẫn tệp CV (s3Key).', 400);
+      }
+      if (rawS3Key.includes('..') || rawS3Key.includes('\\')) {
+        return errorResponse('BAD_REQUEST', 'Đường dẫn tệp CV (s3Key) không hợp lệ.', 400);
+      }
+      const escapedUserId = user.userId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const expectedQuarantinePattern = new RegExp(`^quarantine/vault/${escapedUserId}/doc_[a-zA-Z0-9_-]+\\.pdf$`);
+      if (!expectedQuarantinePattern.test(rawS3Key)) {
+        return errorResponse(
+          'BAD_REQUEST',
+          'Đường dẫn tệp CV (s3Key) không thuộc vùng tải lên hợp lệ của người dùng.',
+          400
         );
       }
+
+      const documentId = rawDocumentId || rawS3Key.split('/').pop()?.replace(/\.pdf$/i, '') || `doc_${Date.now()}`;
+      const MAX_FILE_SIZE = 5 * 1024 * 1024;
+      let verifiedFileSize = fileSize;
+
+      try {
+        const headRes = await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: rawS3Key }));
+        const headMeta = (headRes.Metadata as Record<string, string> | undefined) || {};
+        if (headMeta['candidate-id'] && headMeta['candidate-id'] !== user.userId) {
+          return errorResponse('FORBIDDEN', 'Tệp CV không thuộc quyền sở hữu của bạn.', 403);
+        }
+        const actualSize = typeof headRes.ContentLength === 'number' ? headRes.ContentLength : undefined;
+        if (actualSize !== undefined) {
+          if (actualSize <= 0 || actualSize > MAX_FILE_SIZE) {
+            await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: rawS3Key })).catch(() => undefined);
+            return errorResponse('BAD_REQUEST', 'Dung lượng tệp CV phải lớn hơn 0 và không vượt quá 5MB (BR-CV-01).', 400);
+          }
+          verifiedFileSize = actualSize;
+        }
+      } catch {
+        return errorResponse(
+          'BAD_REQUEST',
+          'Tệp CV chưa được tải lên S3 Quarantine. Vui lòng thử tải lên lại.',
+          400
+        );
+      }
+
+      const finalOriginalKey = `cv-vault/${user.userId}/${cvId}/v0001_original.pdf`;
+      await s3.send(
+        new CopyObjectCommand({
+          Bucket: bucketName,
+          CopySource: `${bucketName}/${rawS3Key}`,
+          Key: finalOriginalKey
+        })
+      );
 
       const cvItem = {
         PK: `USER#${user.userId}`,
@@ -352,13 +389,13 @@ export async function handleUsers(
         userId: user.userId,
         title: fileName.replace(/\.pdf$/i, ''),
         fileName,
-        fileSize,
+        fileSize: verifiedFileSize,
         s3Key: finalOriginalKey,
         originalS3Key: finalOriginalKey,
         quarantineS3Key: rawS3Key,
         documentId,
         isDefault,
-        parseStatus: isRealQuarantineUpload ? 'UPLOADED' : 'READY',
+        parseStatus: 'UPLOADED',
         latestVersionNumber: 1,
         latestVersionId: 'v0001',
         versionCount: 1,
@@ -412,7 +449,7 @@ export async function handleUsers(
 
     // 6. PATCH /api/v1/users/me/cvs/{cvId}/default
     if (method === 'PATCH' && path.includes('/users/me/cvs/') && path.endsWith('/default')) {
-      assertRole(user, ['candidate', 'admin']);
+      assertCvVaultAccess(user);
       const cvId = pathParams.cvId || path.split('/users/me/cvs/')[1]?.split('/')[0] || '';
       if (!cvId) {
         return errorResponse('BAD_REQUEST', 'Thiếu cvId', 400);
@@ -458,11 +495,37 @@ export async function handleUsers(
 
     // 7. DELETE /api/v1/users/me/cvs/{cvId}
     if (method === 'DELETE' && path.includes('/users/me/cvs/')) {
-      assertRole(user, ['candidate', 'admin']);
+      assertCvVaultAccess(user);
       const cvId = pathParams.cvId || path.split('/users/me/cvs/')[1]?.split('/')[0] || '';
       if (!cvId) {
         return errorResponse('BAD_REQUEST', 'Thiếu cvId', 400);
       }
+
+      const existingCvRes = await ddb.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: {
+            PK: `USER#${user.userId}`,
+            SK: `CV#${cvId}`
+          }
+        })
+      );
+      const existingCv = existingCvRes.Item as Record<string, unknown> | undefined;
+      if (!existingCv) {
+        return errorResponse('NOT_FOUND', `Không tìm thấy CV: ${cvId}`, 404);
+      }
+      assertCandidateOwnership(user, String(existingCv.userId || user.userId));
+
+      const allowedUserPrefixes = [
+        `cv-vault/${user.userId}/`,
+        `cv-artifacts/vault/${user.userId}/`,
+        `quarantine/vault/${user.userId}/`
+      ];
+      const isOwnedVaultKey = (k: unknown): k is string =>
+        typeof k === 'string' &&
+        k.length > 0 &&
+        !k.includes('..') &&
+        allowedUserPrefixes.some((prefix) => k.startsWith(prefix));
 
       // Clean up child versions/analyses/optimizations (never touches submitted-snapshots/)
       const childrenRes = await ddb.send(
@@ -480,7 +543,7 @@ export async function handleUsers(
           child.sanitizedTextS3Key,
           child.proposalS3Key,
           child.analysisS3Key
-        ].filter((k): k is string => typeof k === 'string' && k.length > 0 && !k.startsWith('submitted-snapshots/'));
+        ].filter(isOwnedVaultKey);
 
         await Promise.allSettled(
           s3Keys.map((Key) => s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key })))
@@ -492,6 +555,11 @@ export async function handleUsers(
           })
         );
       }
+
+      const rootS3Keys = [existingCv.originalS3Key, existingCv.s3Key, existingCv.quarantineS3Key].filter(isOwnedVaultKey);
+      await Promise.allSettled(
+        [...new Set(rootS3Keys)].map((Key) => s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key })))
+      );
 
       await ddb.send(
         new DeleteCommand({

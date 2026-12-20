@@ -4,6 +4,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   CopyObjectCommand,
+  DeleteObjectCommand,
   HeadObjectCommand,
   GetObjectTaggingCommand
 } from '@aws-sdk/client-s3';
@@ -27,7 +28,7 @@ import {
 } from '../../../shared/email/templates.js';
 import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 import {
-  requireAuth,
+  requireActiveAuth,
   assertPermission,
   assertCompanyAccess,
   assertJobReadAccess,
@@ -75,7 +76,7 @@ export async function handleApplications(
   try {
     // 1. POST /api/v1/applications/upload-url (Step 2 - Request Presigned PUT URL)
     if (method === 'POST' && path.endsWith('/upload-url')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'candidate:apply');
 
       if (!event.body) {
@@ -130,6 +131,7 @@ export async function handleApplications(
         Bucket: bucketName,
         Key: s3Key,
         ContentType: 'application/pdf',
+        ContentLength: fileSize,
         Metadata: {
           'candidate-id': user.userId,
           'job-id': jobId,
@@ -151,7 +153,7 @@ export async function handleApplications(
 
     // 2. POST /api/v1/applications (Step 3 - Submit Application with TransactWriteItems)
     if (method === 'POST' && path.endsWith('/applications')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'candidate:apply');
 
       if (!event.body) {
@@ -171,10 +173,7 @@ export async function handleApplications(
         candidatePhone,
         consentAi,
         consentTalentPool,
-        cvName,
-        status: initialStatus,
-        statusMessage,
-        statusDate
+        cvName
       } = body;
 
       const isVaultSubmission = cvSource === 'VAULT_VERSION' || Boolean(cvId && versionId);
@@ -231,7 +230,7 @@ export async function handleApplications(
         if (!cvItem || !verItem) {
           return errorResponse('NOT_FOUND', 'Không tìm thấy phiên bản CV được chọn trong Kho CV.', 404);
         }
-        if (verItem.userId && verItem.userId !== user.userId && user.role !== 'admin') {
+        if (verItem.userId && verItem.userId !== user.userId && user.platformRole !== 'super_admin') {
           return errorResponse('FORBIDDEN', 'Bạn không có quyền sử dụng phiên bản CV của người khác.', 403);
         }
 
@@ -274,6 +273,9 @@ export async function handleApplications(
           frozenAt: now
         };
       } else {
+        if (!/^doc_[a-zA-Z0-9_-]+$/.test(documentId)) {
+          return errorResponse('BAD_REQUEST', 'Mã tài liệu (documentId) không hợp lệ.', 400);
+        }
         const expectedS3Key = `quarantine/${job.companyId || 'general'}/${jobId}/${documentId}.pdf`;
         if (s3Key !== expectedS3Key) {
           return errorResponse(
@@ -283,6 +285,7 @@ export async function handleApplications(
           );
         }
 
+        const MAX_FILE_SIZE = 5 * 1024 * 1024;
         try {
           const headRes = await s3Client.send(
             new HeadObjectCommand({
@@ -290,6 +293,19 @@ export async function handleApplications(
               Key: s3Key
             })
           );
+          const headMeta = (headRes.Metadata as Record<string, string> | undefined) || {};
+          if (headMeta['candidate-id'] && headMeta['candidate-id'] !== user.userId) {
+            return errorResponse('FORBIDDEN', 'Tệp CV tải lên không thuộc quyền sở hữu của bạn.', 403);
+          }
+          const actualSize = typeof headRes.ContentLength === 'number' ? headRes.ContentLength : undefined;
+          if (actualSize !== undefined && (actualSize <= 0 || actualSize > MAX_FILE_SIZE)) {
+            await s3Client.send(new DeleteObjectCommand({ Bucket: bucketName, Key: s3Key })).catch(() => undefined);
+            return errorResponse(
+              'BAD_REQUEST',
+              'Dung lượng tệp CV phải lớn hơn 0 và không vượt quá 5MB (BR-DOC-01).',
+              400
+            );
+          }
           headVersionId = headRes.VersionId as string | undefined;
         } catch {
           return errorResponse(
@@ -300,10 +316,9 @@ export async function handleApplications(
         }
       }
 
-      const targetStatus = initialStatus || 'SUBMITTED';
-      const targetStatusMessage =
-        statusMessage || 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng';
-      const targetStatusDate = statusDate || now.split('T')[0];
+      const targetStatus = 'SUBMITTED';
+      const targetStatusMessage = 'Hồ sơ đã được tiếp nhận và chuyển thành công tới Bộ phận Tuyển dụng';
+      const targetStatusDate = now.split('T')[0];
 
       const transactItems: Array<Record<string, unknown>> = [
         {
@@ -524,7 +539,7 @@ export async function handleApplications(
 
     // 3. POST /api/v1/applications/{id}/withdraw (Candidate withdraws application)
     if (method === 'POST' && path.includes('/applications/') && path.endsWith('/withdraw')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       if (user.platformRole === 'candidate') {
         assertPermission(user, 'candidate:apply');
       } else if (user.platformRole !== 'super_admin') {
@@ -622,7 +637,7 @@ export async function handleApplications(
 
     // 4. GET /api/v1/applications/my (Candidate's applications history)
     if (method === 'GET' && path.endsWith('/applications/my')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'candidate:apply');
 
       const res = await ddb.send(
@@ -643,7 +658,7 @@ export async function handleApplications(
 
     // 5. GET /api/v1/jobs/{id}/applications (Recruiter views job applications sorted by score)
     if (method === 'GET' && path.includes('/jobs/') && path.endsWith('/applications')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       assertPermission(user, 'applications:read');
 
       const rawJobId = pathParams.id || path.split('/jobs/')[1]?.split('/')[0];
@@ -684,7 +699,7 @@ export async function handleApplications(
       (method === 'POST' && path.includes('/applications/') && path.endsWith('/cv-access-url')) ||
       (method === 'GET' && path.includes('/applications/') && path.endsWith('/cv-url'))
     ) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       const isCandidateGet = method === 'GET' && path.endsWith('/cv-url');
       if (user.platformRole === 'candidate' && isCandidateGet) {
         assertPermission(user, 'candidate:apply');
@@ -792,7 +807,7 @@ export async function handleApplications(
 
     // 7. PATCH /api/v1/applications/{id}/status (Update Application Status in DynamoDB)
     if (method === 'PATCH' && path.includes('/applications/') && path.endsWith('/status')) {
-      const user = requireAuth(event);
+      const user = await requireActiveAuth(event, ddb, tableName);
       const rawAppId = String(pathParams.id || path.split('/applications/')[1]?.split('/')[0] || '');
       const applicationId = rawAppId.startsWith('app_') ? rawAppId : `app_${rawAppId}`;
 
@@ -823,6 +838,25 @@ export async function handleApplications(
         assertPermission(user, 'candidate:apply');
         if (app.candidateId !== user.userId || (targetStatus !== 'WITHDRAWN' && targetStatus !== 'Đã rút đơn')) {
           return errorResponse('FORBIDDEN', 'Ứng viên chỉ có thể rút đơn ứng tuyển của chính mình.', 403);
+        }
+        const currentStatus = String(app.status || '').toUpperCase();
+        const nonWithdrawableStatuses = new Set([
+          'INVITED',
+          'ACCEPTED',
+          'HIRED',
+          'OFFERED',
+          'REJECTED',
+          'WITHDRAWN',
+          'SHORTLISTED',
+          'APPROVED',
+          'DUYỆT HỒ SƠ'
+        ]);
+        if (nonWithdrawableStatuses.has(currentStatus)) {
+          return errorResponse(
+            'CONFLICT',
+            `Không thể rút đơn khi hồ sơ đã ở trạng thái ${String(app.status)} (BR-STATE-02).`,
+            409
+          );
         }
       } else if (user.platformRole === 'recruiter') {
         assertPermission(user, 'applications:decide');

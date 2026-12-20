@@ -9,7 +9,7 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { successResponse, errorResponse } from '../../../shared/response.js';
-import { requireAuth, assertRole, AuthError } from '../../../shared/tenant-guard.js';
+import { requireActiveAuth, assertPermission, AuthError } from '../../../shared/tenant-guard.js';
 import { logInfo } from '../../../shared/logger.js';
 import { publishNotificationEvent } from '../../../shared/notifications/publisher.js';
 
@@ -36,8 +36,8 @@ export async function handlePrivacy(
   try {
     // 1. GET /api/v1/privacy/consents
     if (method === 'GET' && path.endsWith('/privacy/consents')) {
-      const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      const user = await requireActiveAuth(event, ddb, tableName);
+      if (user.platformRole !== 'super_admin') assertPermission(user, 'candidate:privacy');
 
       const [userProfileRes, userLegacyRes, consentRes, dsrRes] = await Promise.all([
         ddb.send(
@@ -90,8 +90,8 @@ export async function handlePrivacy(
 
     // 2. POST /api/v1/privacy/consent
     if (method === 'POST' && path.endsWith('/privacy/consent')) {
-      const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      const user = await requireActiveAuth(event, ddb, tableName);
+      if (user.platformRole !== 'super_admin') assertPermission(user, 'candidate:privacy');
 
       if (!event.body) {
         return errorResponse('BAD_REQUEST', 'Thiếu dữ liệu cập nhật quyền đồng ý', 400);
@@ -195,8 +195,8 @@ export async function handlePrivacy(
 
     // 3. GET /api/v1/privacy/export-data
     if (method === 'GET' && path.endsWith('/privacy/export-data')) {
-      const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      const user = await requireActiveAuth(event, ddb, tableName);
+      if (user.platformRole !== 'super_admin') assertPermission(user, 'candidate:privacy');
 
       const [userProfileRes, userLegacyRes, cvsRes, consentsRes, appsRes] = await Promise.all([
         ddb.send(
@@ -269,8 +269,8 @@ export async function handlePrivacy(
 
     // 4. POST /api/v1/privacy/delete-account
     if (method === 'POST' && path.endsWith('/privacy/delete-account')) {
-      const user = requireAuth(event);
-      assertRole(user, ['candidate', 'admin']);
+      const user = await requireActiveAuth(event, ddb, tableName);
+      if (user.platformRole !== 'super_admin') assertPermission(user, 'candidate:privacy');
 
       const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
       const confirmationText = String(body.confirmationText || '').trim();

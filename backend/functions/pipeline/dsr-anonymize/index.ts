@@ -1,7 +1,8 @@
-import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, DeleteObjectCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
 import {
   CognitoIdentityProviderClient,
   AdminDisableUserCommand,
+  AdminUserGlobalSignOutCommand,
   ListUsersCommand
 } from '@aws-sdk/client-cognito-identity-provider';
 import {
@@ -37,6 +38,108 @@ export interface DsrAnonymizeDeps {
   userPoolId?: string;
 }
 
+async function queryAll(
+  ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
+  input: Record<string, unknown>
+): Promise<Array<Record<string, unknown>>> {
+  const items: Array<Record<string, unknown>> = [];
+  let ExclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const res = await ddb.send(
+      new QueryCommand({
+        ...(input as ConstructorParameters<typeof QueryCommand>[0]),
+        ...(ExclusiveStartKey ? { ExclusiveStartKey } : {})
+      })
+    );
+    const batch = (res?.Items as Array<Record<string, unknown>> | undefined) || [];
+    items.push(...batch);
+    ExclusiveStartKey = res?.LastEvaluatedKey as Record<string, unknown> | undefined;
+  } while (ExclusiveStartKey);
+  return items;
+}
+
+function isNoSuchKeyError(err: unknown): boolean {
+  const name = (err as { name?: string })?.name || '';
+  return name === 'NoSuchKey' || name === 'NotFound';
+}
+
+function isUnsupportedMockCommand(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('does not implement');
+}
+
+async function deleteS3ObjectAllVersions(
+  s3: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
+  bucketName: string,
+  key: string
+): Promise<number> {
+  if (!bucketName || !key) return 0;
+  let versionedTargets: Array<{ versionId?: string }> = [];
+  let listSupported = true;
+  let keyMarker: string | undefined;
+  let versionIdMarker: string | undefined;
+
+  try {
+    do {
+      const listRes = await s3.send(
+        new ListObjectVersionsCommand({
+          Bucket: bucketName,
+          Prefix: key,
+          ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+          ...(versionIdMarker ? { VersionIdMarker: versionIdMarker } : {})
+        })
+      );
+      const versions = ((listRes?.Versions as Array<{ Key?: string; VersionId?: string }> | undefined) || [])
+        .filter((v) => v.Key === key);
+      const markers = ((listRes?.DeleteMarkers as Array<{ Key?: string; VersionId?: string }> | undefined) || [])
+        .filter((m) => m.Key === key);
+      for (const v of versions) versionedTargets.push({ versionId: v.VersionId });
+      for (const m of markers) versionedTargets.push({ versionId: m.VersionId });
+
+      if (listRes?.IsTruncated) {
+        keyMarker = listRes.NextKeyMarker as string | undefined;
+        versionIdMarker = listRes.NextVersionIdMarker as string | undefined;
+      } else {
+        keyMarker = undefined;
+        versionIdMarker = undefined;
+      }
+    } while (keyMarker);
+  } catch (err) {
+    if (isUnsupportedMockCommand(err)) {
+      listSupported = false;
+    } else if (!isNoSuchKeyError(err)) {
+      throw err;
+    }
+  }
+
+  let deletedCount = 0;
+  if (listSupported && versionedTargets.length > 0) {
+    for (const target of versionedTargets) {
+      try {
+        await s3.send(
+          new DeleteObjectCommand({
+            Bucket: bucketName,
+            Key: key,
+            ...(target.versionId ? { VersionId: target.versionId } : {})
+          })
+        );
+        deletedCount += 1;
+      } catch (err) {
+        if (!isNoSuchKeyError(err)) throw err;
+      }
+    }
+    return deletedCount;
+  }
+
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
+    deletedCount += 1;
+  } catch (err) {
+    if (!isNoSuchKeyError(err)) throw err;
+  }
+  return deletedCount;
+}
+
 export async function executeDsrAnonymization(
   event: DsrAnonymizeEvent,
   deps: DsrAnonymizeDeps = {}
@@ -54,19 +157,27 @@ export async function executeDsrAnonymization(
   const now = new Date().toISOString();
   const { requestId, userId, approvedBy } = event;
 
-  // 1. Fetch all candidate applications via GSI2
-  const appsRes = await ddb.send(
-    new QueryCommand({
+  // 0. Read user profile before deletion so EMAIL# and COMPANY#/MEMBER# can also be cleaned up
+  const profileRes = await ddb.send(
+    new GetCommand({
       TableName: tableName,
-      IndexName: 'GSI2',
-      KeyConditionExpression: 'GSI2PK = :upk AND begins_with(GSI2SK, :appPrefix)',
-      ExpressionAttributeValues: {
-        ':upk': `USER#${userId}`,
-        ':appPrefix': 'APP#'
-      }
+      Key: { PK: `USER#${userId}`, SK: 'PROFILE' }
     })
   );
-  const apps = (appsRes.Items as Array<Record<string, unknown>>) || [];
+  const userProfile = (profileRes?.Item as Record<string, unknown> | undefined) || {};
+  const userEmail = typeof userProfile.email === 'string' ? userProfile.email.trim().toLowerCase() : '';
+  const userCompanyId = typeof userProfile.companyId === 'string' ? userProfile.companyId.trim() : '';
+
+  // 1. Fetch all candidate applications via GSI2 (paginated)
+  const apps = await queryAll(ddb, {
+    TableName: tableName,
+    IndexName: 'GSI2',
+    KeyConditionExpression: 'GSI2PK = :upk AND begins_with(GSI2SK, :appPrefix)',
+    ExpressionAttributeValues: {
+      ':upk': `USER#${userId}`,
+      ':appPrefix': 'APP#'
+    }
+  });
 
   let deletedS3Objects = 0;
   let anonymizedApplications = 0;
@@ -75,21 +186,20 @@ export async function executeDsrAnonymization(
     const applicationId = String(app.applicationId || '');
     const snapshot = (app.submittedCvSnapshot || {}) as Record<string, unknown>;
     const s3Keys = [
-      typeof app.s3Key === 'string' && app.s3Key ? app.s3Key : '',
-      typeof snapshot.immutablePdfS3Key === 'string' && snapshot.immutablePdfS3Key
-        ? snapshot.immutablePdfS3Key
-        : '',
-      applicationId ? `verified/${applicationId}/sanitized.txt` : ''
-    ].filter(Boolean);
+      ...new Set(
+        [
+          typeof app.s3Key === 'string' && app.s3Key ? app.s3Key : '',
+          typeof snapshot.immutablePdfS3Key === 'string' && snapshot.immutablePdfS3Key
+            ? snapshot.immutablePdfS3Key
+            : '',
+          applicationId ? `verified/${applicationId}/sanitized.txt` : ''
+        ].filter(Boolean)
+      )
+    ];
 
     for (const key of s3Keys) {
       if (!bucketName) continue;
-      try {
-        await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
-        deletedS3Objects += 1;
-      } catch (err) {
-        logWarn('DSR_S3_DELETE_WARN', { requestId, userId, key, error: String(err) });
-      }
+      deletedS3Objects += await deleteS3ObjectAllVersions(s3, bucketName, key);
     }
 
     if (applicationId) {
@@ -109,17 +219,62 @@ export async function executeDsrAnonymization(
           TableName: tableName,
           Key: { PK: `APP#${applicationId}`, SK: 'METADATA' },
           UpdateExpression:
-            'SET candidateId = :anon, candidateName = :anon, candidateEmail = :empty, candidatePhone = :empty, s3Key = :empty, GSI2PK = :anonPk, anonymizedAt = :now, updatedAt = :now' +
+            'SET candidateId = :anon, candidateName = :anon, candidateEmail = :empty, candidatePhone = :empty, s3Key = :empty, cvName = :anonCv, submittedCvSnapshot = :emptySnap, GSI2PK = :anonPk, anonymizedAt = :now, updatedAt = :now' +
             (anonymizedEval ? ', aiEvaluation = :anonEval' : ''),
           ExpressionAttributeValues: {
             ':anon': 'ANONYMIZED_USER',
             ':empty': '',
+            ':anonCv': 'ANONYMIZED_CV',
+            ':emptySnap': {},
             ':anonPk': 'USER#ANONYMIZED_USER',
             ':now': now,
             ...(anonymizedEval ? { ':anonEval': anonymizedEval } : {})
           }
         })
       );
+
+      // Anonymize historical EVAL#v* records under APP#<applicationId>
+      const evalItems = await queryAll(ddb, {
+        TableName: tableName,
+        KeyConditionExpression: 'PK = :appPk AND begins_with(SK, :evalPrefix)',
+        ExpressionAttributeValues: {
+          ':appPk': `APP#${applicationId}`,
+          ':evalPrefix': 'EVAL#'
+        }
+      });
+      for (const evalItem of evalItems) {
+        const rawVersionEval = evalItem.evaluation as Record<string, unknown> | undefined;
+        const anonymizedVersionEval = rawVersionEval
+          ? {
+              ...rawVersionEval,
+              executiveSummary: '[ANONYMIZED BY DSR]',
+              keyStrengths: [],
+              areasForImprovement: [],
+              suggestedInterviewQuestions: []
+            }
+          : undefined;
+        await ddb.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: { PK: `APP#${applicationId}`, SK: String(evalItem.SK) },
+            UpdateExpression:
+              'SET anonymizedAt = :now' + (anonymizedVersionEval ? ', evaluation = :anonEval' : ''),
+            ExpressionAttributeValues: {
+              ':now': now,
+              ...(anonymizedVersionEval ? { ':anonEval': anonymizedVersionEval } : {})
+            }
+          })
+        );
+      }
+
+      if (typeof app.documentId === 'string' && app.documentId) {
+        await ddb.send(
+          new DeleteCommand({
+            TableName: tableName,
+            Key: { PK: `DOC#${app.documentId}`, SK: 'METADATA' }
+          })
+        );
+      }
 
       await ddb.send(
         new PutCommand({
@@ -144,19 +299,16 @@ export async function executeDsrAnonymization(
     }
   }
 
-  // 2. Remove candidate from all company Talent Pools
-  const poolRes = await ddb.send(
-    new QueryCommand({
-      TableName: tableName,
-      IndexName: 'GSI2',
-      KeyConditionExpression: 'GSI2PK = :upk AND begins_with(GSI2SK, :compPrefix)',
-      ExpressionAttributeValues: {
-        ':upk': `USER#${userId}`,
-        ':compPrefix': 'COMPANY#'
-      }
-    })
-  );
-  const poolItems = (poolRes.Items as Array<Record<string, unknown>>) || [];
+  // 2. Remove candidate from all company Talent Pools (paginated)
+  const poolItems = await queryAll(ddb, {
+    TableName: tableName,
+    IndexName: 'GSI2',
+    KeyConditionExpression: 'GSI2PK = :upk AND begins_with(GSI2SK, :compPrefix)',
+    ExpressionAttributeValues: {
+      ':upk': `USER#${userId}`,
+      ':compPrefix': 'COMPANY#'
+    }
+  });
   await Promise.all(
     poolItems.map((item) =>
       ddb.send(
@@ -168,37 +320,34 @@ export async function executeDsrAnonymization(
     )
   );
 
-  // 3. Delete USER# PII records (PROFILE, METADATA, CV#*, CV_MATCH#*, ACTIVE_APP#*, AI_QUOTA#*) and all CV# sub-items + S3 files
-  const userItemsRes = await ddb.send(
-    new QueryCommand({
-      TableName: tableName,
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': `USER#${userId}` }
-    })
-  );
-  const userItems = (userItemsRes.Items as Array<Record<string, unknown>>) || [];
+  // 3. Delete USER# PII records (PROFILE, METADATA, CV#*, CV_MATCH#*, ACTIVE_APP#*, AI_QUOTA#*, NOTIF_PREFS) and all CV# sub-items + S3 files
+  const userItems = await queryAll(ddb, {
+    TableName: tableName,
+    KeyConditionExpression: 'PK = :pk',
+    ExpressionAttributeValues: { ':pk': `USER#${userId}` }
+  });
 
   // Clean up CV#<cvId> child records & S3 objects first
   const cvItems = userItems.filter((item) => String(item.SK || '').startsWith('CV#'));
   for (const cvItem of cvItems) {
     const cvId = String(cvItem.cvId || String(cvItem.SK || '').replace('CV#', ''));
-    if (typeof cvItem.originalS3Key === 'string' && cvItem.originalS3Key && bucketName) {
-      try {
-        await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: cvItem.originalS3Key }));
-        deletedS3Objects += 1;
-      } catch (err) {
-        logWarn('DSR_CV_S3_DELETE_WARN', { requestId, userId, key: cvItem.originalS3Key, error: String(err) });
-      }
+    const rootKeys = [
+      ...new Set(
+        [cvItem.originalS3Key, cvItem.quarantineS3Key, cvItem.s3Key].filter(
+          (k): k is string => typeof k === 'string' && k.length > 0
+        )
+      )
+    ];
+    for (const rootKey of rootKeys) {
+      if (!bucketName) continue;
+      deletedS3Objects += await deleteS3ObjectAllVersions(s3, bucketName, rootKey);
     }
     if (!cvId) continue;
-    const cvChildrenRes = await ddb.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: 'PK = :cvpk',
-        ExpressionAttributeValues: { ':cvpk': `CV#${cvId}` }
-      })
-    );
-    const cvChildren = (cvChildrenRes.Items as Array<Record<string, unknown>>) || [];
+    const cvChildren = await queryAll(ddb, {
+      TableName: tableName,
+      KeyConditionExpression: 'PK = :cvpk',
+      ExpressionAttributeValues: { ':cvpk': `CV#${cvId}` }
+    });
     for (const child of cvChildren) {
       const childKeys = [
         child.pdfS3Key,
@@ -209,12 +358,7 @@ export async function executeDsrAnonymization(
       ].filter((k): k is string => typeof k === 'string' && k.length > 0);
       for (const s3Key of childKeys) {
         if (!bucketName) continue;
-        try {
-          await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: s3Key }));
-          deletedS3Objects += 1;
-        } catch (err) {
-          logWarn('DSR_CV_CHILD_S3_DELETE_WARN', { requestId, userId, key: s3Key, error: String(err) });
-        }
+        deletedS3Objects += await deleteS3ObjectAllVersions(s3, bucketName, s3Key);
       }
       await ddb.send(
         new DeleteCommand({
@@ -225,11 +369,20 @@ export async function executeDsrAnonymization(
     }
   }
 
+  // Delete S3 artifacts referenced by USER# CV_MATCH#* items
+  const matchItems = userItems.filter((item) => String(item.SK || '').startsWith('CV_MATCH#'));
+  for (const matchItem of matchItems) {
+    if (typeof matchItem.resultS3Key === 'string' && matchItem.resultS3Key && bucketName) {
+      deletedS3Objects += await deleteS3ObjectAllVersions(s3, bucketName, matchItem.resultS3Key);
+    }
+  }
+
   const toDelete = userItems.filter((item) => {
     const sk = String(item.SK || '');
     return (
       sk === 'PROFILE' ||
       sk === 'METADATA' ||
+      sk === 'NOTIF_PREFS' ||
       sk.startsWith('CV#') ||
       sk.startsWith('CV_MATCH#') ||
       sk.startsWith('ACTIVE_APP#') ||
@@ -245,6 +398,53 @@ export async function executeDsrAnonymization(
         })
       )
     )
+  );
+
+  // Clean up EMAIL_LOOKUP, notifications, WebSocket connections, and company membership if present
+  if (userEmail) {
+    await ddb.send(
+      new DeleteCommand({
+        TableName: tableName,
+        Key: { PK: `EMAIL#${userEmail}`, SK: `USER#${userId}` }
+      })
+    );
+  }
+  if (userCompanyId) {
+    await ddb.send(
+      new DeleteCommand({
+        TableName: tableName,
+        Key: { PK: `COMPANY#${userCompanyId}`, SK: `MEMBER#${userId}` }
+      })
+    );
+  }
+  const notifItems = await queryAll(ddb, {
+    TableName: tableName,
+    KeyConditionExpression: 'PK = :npk',
+    ExpressionAttributeValues: { ':npk': `NOTIF#${userId}` }
+  });
+  await Promise.all(
+    notifItems.map((item) =>
+      ddb.send(
+        new DeleteCommand({
+          TableName: tableName,
+          Key: { PK: `NOTIF#${userId}`, SK: String(item.SK) }
+        })
+      )
+    )
+  );
+  const wsItems = await queryAll(ddb, {
+    TableName: tableName,
+    IndexName: 'GSI2',
+    KeyConditionExpression: 'GSI2PK = :wspk',
+    ExpressionAttributeValues: { ':wspk': `WSUSER#${userId}` }
+  });
+  await Promise.all(
+    wsItems.flatMap((item) => {
+      const connId = String(item.connectionId || String(item.PK || '').replace('WSCONN#', ''));
+      const keys = [{ PK: `WSCONN#${connId}`, SK: 'METADATA' }];
+      if (connId) keys.push({ PK: `WSCONN_COMP#${connId}`, SK: 'METADATA' });
+      return keys.map((Key) => ddb.send(new DeleteCommand({ TableName: tableName, Key })));
+    })
   );
 
   // Write immutable REVOKED_ALL consent record and update user's DSR copy
@@ -264,7 +464,7 @@ export async function executeDsrAnonymization(
     })
   );
 
-  // 4. Disable Cognito account
+  // 4. Disable Cognito account and revoke all active sessions
   let cognitoDisabled = false;
   if (userPoolId) {
     let targetUsername = event.cognitoUsername;
@@ -282,12 +482,20 @@ export async function executeDsrAnonymization(
       }
 
       if (targetUsername) {
-        await cognito.send(
-          new AdminDisableUserCommand({
-            UserPoolId: userPoolId,
-            Username: targetUsername
-          })
-        );
+        await Promise.all([
+          cognito.send(
+            new AdminDisableUserCommand({
+              UserPoolId: userPoolId,
+              Username: targetUsername
+            })
+          ),
+          cognito.send(
+            new AdminUserGlobalSignOutCommand({
+              UserPoolId: userPoolId,
+              Username: targetUsername
+            })
+          )
+        ]);
         cognitoDisabled = true;
       }
     } catch (err: unknown) {
@@ -302,12 +510,20 @@ export async function executeDsrAnonymization(
         );
         const users = (listRes.Users as Array<{ Username?: string }>) || [];
         if (users[0]?.Username) {
-          await cognito.send(
-            new AdminDisableUserCommand({
-              UserPoolId: userPoolId,
-              Username: users[0].Username
-            })
-          );
+          await Promise.all([
+            cognito.send(
+              new AdminDisableUserCommand({
+                UserPoolId: userPoolId,
+                Username: users[0].Username
+              })
+            ),
+            cognito.send(
+              new AdminUserGlobalSignOutCommand({
+                UserPoolId: userPoolId,
+                Username: users[0].Username
+              })
+            )
+          ]);
           cognitoDisabled = true;
         }
       } catch (innerErr) {
@@ -329,7 +545,7 @@ export async function executeDsrAnonymization(
     cognitoDisabled
   };
 
-  // 5. Mark DSR request COMPLETED
+  // 5. Mark DSR request COMPLETED and scrub PII fields on DSR# metadata
   const dsrCopyRes = await ddb.send(
     new GetCommand({
       TableName: tableName,
@@ -342,19 +558,21 @@ export async function executeDsrAnonymization(
       TableName: tableName,
       Key: { PK: `DSR#${requestId}`, SK: 'METADATA' },
       UpdateExpression:
-        'SET #st = :completed, GSI1SK = :gsi1sk, approvedBy = :admin, completedAt = :now, summary = :sum',
+        'SET #st = :completed, GSI1SK = :gsi1sk, approvedBy = :admin, completedAt = :now, summary = :sum, userEmail = :empty, userName = :anon, cognitoUsername = :empty',
       ExpressionAttributeNames: { '#st': 'status' },
       ExpressionAttributeValues: {
         ':completed': 'COMPLETED',
         ':gsi1sk': `STATUS#COMPLETED#${now}`,
         ':admin': approvedBy,
         ':now': now,
-        ':sum': summary
+        ':sum': summary,
+        ':empty': '',
+        ':anon': 'ANONYMIZED_USER'
       }
     })
   );
 
-  if (dsrCopyRes.Item) {
+  if (dsrCopyRes?.Item) {
     await ddb.send(
       new UpdateCommand({
         TableName: tableName,

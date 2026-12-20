@@ -149,3 +149,120 @@ test('compute Lambda log groups are retained for 14 days from the observability 
     'Every compute Lambda log group must have 14-day retention'
   );
 });
+
+test('SEC-03: DSR anonymization role covers all S3 CV prefixes and QuarantineBucket expires noncurrent versions', () => {
+  const bucket = resources.find((resource) =>
+    resource.file.includes('storage-and-queue') &&
+    resource.Type === 'AWS::S3::Bucket' &&
+    resource.Properties?.BucketName?.['Fn::Join']?.[1]?.some?.((part) =>
+      typeof part === 'string' && part.includes('quarantine-')
+    )
+  );
+  assert.ok(bucket, 'Could not find the quarantine CV bucket');
+  const rules = bucket.Properties?.LifecycleConfiguration?.Rules || [];
+  assert.ok(
+    rules.some((rule) => rule.NoncurrentVersionExpiration?.NoncurrentDays === 30),
+    'QuarantineBucket must expire noncurrent object versions after 30 days'
+  );
+
+  const dsrPolicy = resources.find((resource) =>
+    resource.file.includes('compute-and-api') &&
+    resource.Type === 'AWS::IAM::Policy' &&
+    resource.logicalId.startsWith('DsrAnonymizeFunctionServiceRoleDefaultPolicy')
+  );
+  assert.ok(dsrPolicy, 'Could not find DsrAnonymizeFunction IAM policy');
+  const policyText = flattenStrings(dsrPolicy.Properties?.PolicyDocument);
+  for (const prefix of ['quarantine/*', 'verified/*', 'submitted-snapshots/*', 'cv-vault/*', 'cv-artifacts/vault/*']) {
+    assert.ok(policyText.includes(prefix), `DSR policy must cover prefix ${prefix}`);
+  }
+  assert.ok(policyText.includes('s3:DeleteObjectVersion'), 'DSR policy must allow s3:DeleteObjectVersion');
+  assert.ok(policyText.includes('cognito-idp:AdminUserGlobalSignOut'), 'DSR policy must allow AdminUserGlobalSignOut');
+});
+
+test('Phase 1 infra: NotificationQueue KMS/visibility/concurrency & StateMachine Fail states and snapshot S3 read', () => {
+  const notifQueue = resources.find((resource) =>
+    resource.file.includes('compute-and-api') &&
+    resource.Type === 'AWS::SQS::Queue' &&
+    resource.Properties?.QueueName === 'cv-portal-dev-notification-queue'
+  );
+  assert.ok(notifQueue, 'Could not find NotificationQueue');
+  assert.ok(notifQueue.Properties?.KmsMasterKeyId, 'NotificationQueue must enable KMS encryption');
+  assert.equal(notifQueue.Properties?.VisibilityTimeout, 180);
+
+  const notifMapping = resources.find((resource) =>
+    resource.file.includes('compute-and-api') &&
+    resource.Type === 'AWS::Lambda::EventSourceMapping' &&
+    resource.logicalId.includes('NotificationDispatcherFunction')
+  );
+  assert.ok(notifMapping, 'Could not find NotificationDispatcher EventSourceMapping');
+  assert.equal(notifMapping.Properties?.ScalingConfig?.MaximumConcurrency, 5);
+
+  const stateMachine = resources.find((resource) =>
+    resource.file.includes('ai-pipeline') && resource.Type === 'AWS::StepFunctions::StateMachine'
+  );
+  assert.ok(stateMachine, 'Could not find AiScreeningStateMachine');
+  const definition = flattenStrings(stateMachine.Properties?.DefinitionString);
+  assert.ok(
+    definition.includes('"NoApplicationFound":{"Type":"Fail"'),
+    'NoApplicationFound must be a Fail state'
+  );
+  assert.ok(
+    definition.includes('"FailedBeforeAppResolved":{"Type":"Fail"'),
+    'FailedBeforeAppResolved must be a Fail state'
+  );
+
+  const sfnRolePolicy = resources.find((resource) =>
+    resource.file.includes('ai-pipeline') &&
+    resource.Type === 'AWS::IAM::Policy' &&
+    resource.logicalId.startsWith('AiScreeningStateMachineRoleDefaultPolicy')
+  );
+  assert.ok(sfnRolePolicy, 'Could not find StateMachine IAM policy');
+  assert.ok(
+    flattenStrings(sfnRolePolicy.Properties?.PolicyDocument).includes('submitted-snapshots/*'),
+    'StateMachine must grant read access to submitted-snapshots/*'
+  );
+});
+
+test('Phase 3 infra: ARM64 Lambdas, API GW throttling, CloudFront public cache, and zero Custom::LogRetention in ai-pipeline/auth-and-edge', () => {
+  const computeLambdas = resources.filter((resource) =>
+    resource.file.includes('compute-and-api') && resource.Type === 'AWS::Lambda::Function'
+  );
+  assert.ok(computeLambdas.length >= 14, 'Expected at least 14 Lambda functions in compute-and-api');
+  const nonArmLambdas = computeLambdas.filter(
+    (fn) => !Array.isArray(fn.Properties?.Architectures) || !fn.Properties.Architectures.includes('arm64')
+  );
+  assert.deepEqual(
+    nonArmLambdas.map((fn) => fn.logicalId),
+    [],
+    'Every Lambda in compute-and-api must run on ARM64'
+  );
+
+  const stage = resources.find((resource) =>
+    resource.file.includes('compute-and-api') && resource.Type === 'AWS::ApiGateway::Stage'
+  );
+  assert.ok(stage, 'Could not find RestApi Stage');
+  const settings = stage.Properties?.MethodSettings || [];
+  assert.ok(
+    settings.some((s) => s.ThrottlingRateLimit === 100 && s.ThrottlingBurstLimit === 200),
+    'RestApi Stage must configure ThrottlingRateLimit 100 and ThrottlingBurstLimit 200'
+  );
+
+  const dist = resources.find((resource) =>
+    resource.file.includes('compute-and-api') && resource.Type === 'AWS::CloudFront::Distribution'
+  );
+  assert.ok(dist, 'Could not find CloudFront ApiDistribution');
+  const behaviors = dist.Properties?.DistributionConfig?.CacheBehaviors || [];
+  const patterns = behaviors.map((b) => b.PathPattern);
+  assert.ok(patterns.includes('api/v1/jobs'), 'CloudFront must cache api/v1/jobs');
+  assert.ok(patterns.includes('api/v1/public/*'), 'CloudFront must cache api/v1/public/*');
+
+  const unwantedLogRetentions = resources.filter((resource) =>
+    (resource.file.includes('ai-pipeline') || resource.file.includes('auth-and-edge')) &&
+    resource.Type === 'Custom::LogRetention'
+  );
+  assert.deepEqual(
+    unwantedLogRetentions.map((r) => `${r.file}:${r.logicalId}`),
+    [],
+    'ai-pipeline and auth-and-edge must use explicit LogGroups instead of Custom::LogRetention'
+  );
+});

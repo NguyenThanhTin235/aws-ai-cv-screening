@@ -1,5 +1,6 @@
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { setRequestOriginFromEvent } from './response.js';
 import {
   AccountStatus,
   CompanyRole,
@@ -44,7 +45,7 @@ const PLATFORM_ROLES: readonly PlatformRole[] = ['super_admin', 'ops_admin', 'mo
 const COMPANY_ROLES: readonly CompanyRole[] = ['company_owner', 'hiring_manager', 'recruiter_member', 'interviewer'];
 const ACCOUNT_STATUSES: readonly AccountStatus[] = ['PENDING_VERIFICATION', 'ACTIVE', 'SUSPENDED', 'PENDING_DELETION', 'ANONYMIZED'];
 
-function normalizePlatformRole(value: unknown): PlatformRole | undefined {
+export function normalizePlatformRole(value: unknown): PlatformRole | undefined {
   return typeof value === 'string' && PLATFORM_ROLES.includes(value as PlatformRole)
     ? value as PlatformRole
     : value === 'admin' ? 'super_admin' : undefined;
@@ -91,7 +92,7 @@ function userFromRole(input: {
   fullName?: string;
   permissions?: Permission[];
 }): AuthUser {
-  const companyRole = input.companyRole || (input.platformRole === 'recruiter' ? 'company_owner' : undefined);
+  const companyRole = input.companyRole || (input.platformRole === 'recruiter' && input.companyId ? 'recruiter_member' : undefined);
   return {
     userId: input.userId,
     cognitoUsername: input.cognitoUsername || input.userId,
@@ -110,6 +111,7 @@ function userFromRole(input: {
 
 /** Extract the authenticated principal from verified Cognito authorizer claims or local-only mock headers. */
 export function extractUserFromEvent(event: APIGatewayProxyEvent): AuthUser | null {
+  setRequestOriginFromEvent(event);
   const authorizer = event.requestContext?.authorizer;
   const claims = (authorizer?.claims || {}) as Record<string, unknown>;
 

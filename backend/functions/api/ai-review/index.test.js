@@ -12,6 +12,7 @@ function makeEvent(overrides = {}) {
       'x-mock-user-id': 'usr_rct_1',
       'x-mock-email': 'hr@comp1.com',
       'x-mock-role': 'recruiter',
+      'x-mock-company-role': 'company_owner',
       'x-mock-company-id': 'comp_1'
     },
     requestContext: {},
@@ -22,7 +23,8 @@ function makeEvent(overrides = {}) {
 
 test('GET /ai-report enforces cross-company Anti-IDOR (403)', async () => {
   const mockDdb = {
-    async send() {
+    async send(cmd) {
+      if (cmd.input?.Key?.PK?.startsWith('USER#') || cmd.input?.Key?.PK === 'RBAC#ROLE') return {};
       return {
         Item: {
           applicationId: 'app_1',
@@ -41,6 +43,7 @@ test('POST /rescore returns 429 RATE_LIMIT_EXCEEDED when rate limit ConditionExp
   const mockDdb = {
     async send(cmd) {
       if (cmd.constructor.name === 'GetCommand') {
+        if (cmd.input?.Key?.PK?.startsWith('USER#') || cmd.input?.Key?.PK === 'RBAC#ROLE') return {};
         return {
           Item: { applicationId: 'app_1', companyId: 'comp_1', aiStatus: 'COMPLETED' }
         };
@@ -71,6 +74,7 @@ test('POST /reviews with manualScores updates NEEDS_MANUAL_REVIEW to COMPLETED a
   const mockDdb = {
     async send(cmd) {
       if (cmd.constructor.name === 'GetCommand') {
+        if (cmd.input?.Key?.PK?.startsWith('USER#') || cmd.input?.Key?.PK === 'RBAC#ROLE') return {};
         return {
           Item: {
             applicationId: 'app_1',
@@ -128,7 +132,8 @@ test('POST /reviews with manualScores updates NEEDS_MANUAL_REVIEW to COMPLETED a
 
 test('POST /talent-pool rejects when consentTalentPool is false (BR-POOL-02)', async () => {
   const mockDdb = {
-    async send() {
+    async send(cmd) {
+      if (cmd.input?.Key?.PK?.startsWith('USER#') || cmd.input?.Key?.PK === 'RBAC#ROLE') return {};
       return {
         Item: {
           applicationId: 'app_1',

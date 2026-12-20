@@ -72,10 +72,23 @@ export const SideBySideReview: React.FC = () => {
     setError(null);
 
     try {
-      const [report, reviewData] = await Promise.all([
+      const cvUrlPromise = !silent
+        ? api
+            .getCvAccessUrl(applicationId)
+            .then((cv) => ({ url: cv.downloadUrl as string | null, err: null as string | null }))
+            .catch((cvErr: any) => ({
+              url: null as string | null,
+              err: cvErr?.message || 'Không thể tải liên kết xem CV PDF.'
+            }))
+        : Promise.resolve(null);
+
+      const [report, reviewData, poolItems, cvResult] = await Promise.all([
         api.getAiReport(applicationId),
-        api.getReviews(applicationId)
+        api.getReviews(applicationId),
+        api.getTalentPool().catch(() => null),
+        cvUrlPromise
       ]);
+
       setAiStatus(report.aiStatus);
       setAiScore(report.aiScore);
       setMatchLevel(report.matchLevel);
@@ -92,29 +105,23 @@ export const SideBySideReview: React.FC = () => {
         setComment(ownReview.comment || '');
       }
 
-      api
-        .getTalentPool()
-        .then((poolItems) => {
-          const alreadySaved = poolItems.some(
-            (p) =>
-              p.sourceApplicationId === applicationId ||
-              (candidateIdParam !== '' && p.candidateId === candidateIdParam)
-          );
-          if (alreadySaved) {
-            setIsSavedInPool(true);
-          }
-        })
-        .catch(() => {
-          // ignore non-critical pool check failure
-        });
+      if (Array.isArray(poolItems)) {
+        const alreadySaved = poolItems.some(
+          (p) =>
+            p.sourceApplicationId === applicationId ||
+            (candidateIdParam !== '' && p.candidateId === candidateIdParam)
+        );
+        if (alreadySaved) {
+          setIsSavedInPool(true);
+        }
+      }
 
-      if (!silent) {
-        try {
-          const cv = await api.getCvAccessUrl(applicationId);
-          setPdfUrl(cv.downloadUrl);
+      if (cvResult) {
+        if (cvResult.url) {
+          setPdfUrl(cvResult.url);
           setPdfError(null);
-        } catch (cvErr: any) {
-          setPdfError(cvErr?.message || 'Không thể tải liên kết xem CV PDF.');
+        } else if (cvResult.err) {
+          setPdfError(cvResult.err);
         }
       }
     } catch (err: any) {

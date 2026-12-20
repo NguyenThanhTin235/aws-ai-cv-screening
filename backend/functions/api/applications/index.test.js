@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { handler, handleApplications } = require('../../../dist/functions/api/applications/index.js');
+const { handleApplications } = require('../../../dist/functions/api/applications/index.js');
+
+const emptyDdb = { async send() { return {}; } };
 
 test('POST /api/v1/applications/upload-url rejects non-PDF file type', async () => {
   const event = {
@@ -18,7 +20,7 @@ test('POST /api/v1/applications/upload-url rejects non-PDF file type', async () 
     })
   };
 
-  const response = await handler(event);
+  const response = await handleApplications(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 400);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'BAD_REQUEST');
@@ -41,7 +43,7 @@ test('POST /api/v1/applications/upload-url rejects files exceeding 5MB', async (
     })
   };
 
-  const response = await handler(event);
+  const response = await handleApplications(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 400);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'BAD_REQUEST');
@@ -64,7 +66,7 @@ test('POST /api/v1/applications rejects submissions without user AI consent', as
     })
   };
 
-  const response = await handler(event);
+  const response = await handleApplications(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 400);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'BAD_REQUEST');
@@ -82,7 +84,7 @@ test('POST /api/v1/applications/{id}/cv-access-url rejects candidate role (requi
     }
   };
 
-  const response = await handler(event);
+  const response = await handleApplications(event, { docClient: emptyDdb, tableName: 'test-table' });
   assert.strictEqual(response.statusCode, 403);
   const body = JSON.parse(response.body);
   assert.strictEqual(body.error.code, 'FORBIDDEN');
@@ -108,6 +110,7 @@ test('TC-UPL-01 creates a server-generated quarantine key and 5-minute presigned
   const mockDdb = {
     async send(command) {
       assert.equal(command.constructor.name, 'GetCommand');
+      if (command.input.Key.PK.startsWith('USER#') || command.input.Key.PK === 'RBAC#ROLE') return {};
       return { Item: { companyId: 'comp_01' } };
     }
   };
@@ -141,7 +144,10 @@ test('TC-UPL-01 creates a server-generated quarantine key and 5-minute presigned
 test('BR-DOC-03 returns 409 CONFLICT when duplicate submission transaction is cancelled', async () => {
   const mockDdb = {
     async send(command) {
-      if (command.constructor.name === 'GetCommand') return { Item: { companyId: 'comp_01', title: 'Engineer' } };
+      if (command.constructor.name === 'GetCommand') {
+        if (command.input.Key.PK.startsWith('USER#') || command.input.Key.PK === 'RBAC#ROLE') return {};
+        return { Item: { companyId: 'comp_01', title: 'Engineer' } };
+      }
       if (command.constructor.name === 'TransactWriteCommand') {
         const error = new Error('Active application lock already exists');
         error.name = 'TransactionCanceledException';
@@ -206,6 +212,7 @@ for (const status of ['INVITED', 'ACCEPTED']) {
     const mockDdb = {
       async send(command) {
         commands.push(command);
+        if (command.input?.Key?.PK?.startsWith('USER#') || command.input?.Key?.PK === 'RBAC#ROLE') return {};
         return { Item: { candidateId: 'usr_cdd_1', status, jobId: 'job_001', companyId: 'comp_01' } };
       }
     };
@@ -216,8 +223,9 @@ for (const status of ['INVITED', 'ACCEPTED']) {
 
     assert.equal(res.statusCode, 409);
     assert.equal(JSON.parse(res.body).error.code, 'CONFLICT');
-    assert.equal(commands.length, 1);
-    assert.equal(commands[0].constructor.name, 'GetCommand');
+    assert.ok(commands.every((command) => command.constructor.name === 'GetCommand'));
+    const appGets = commands.filter((command) => command.input?.Key?.PK === 'APP#app_001');
+    assert.equal(appGets.length, 1);
   });
 }
 
@@ -264,6 +272,7 @@ test('CV access URL enforces cross-company Anti-IDOR for recruiters', async () =
   const mockDdb = {
     async send(command) {
       assert.equal(command.constructor.name, 'GetCommand');
+      if (command.input?.Key?.PK?.startsWith('USER#') || command.input?.Key?.PK === 'RBAC#ROLE') return {};
       return { Item: { companyId: 'comp_02', candidateId: 'usr_cdd_1', s3Key: 'verified/cv.pdf' } };
     }
   };

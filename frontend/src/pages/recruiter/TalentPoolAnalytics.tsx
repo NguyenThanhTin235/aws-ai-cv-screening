@@ -49,15 +49,16 @@ export const TalentPoolAnalytics: React.FC<TalentPoolAnalyticsProps> = ({ mode =
       ]);
       setPool(poolItems);
       setJobs(myJobs);
-      if (myJobs.length > 0 && !selectedJobId) {
-        setSelectedJobId(myJobs[0].jobId || myJobs[0].id);
+      if (myJobs.length > 0) {
+        const defaultJobId = myJobs[0].jobId || myJobs[0].id;
+        setSelectedJobId((prev) => prev || defaultJobId);
       }
     } catch (err: any) {
       setPoolError(err?.message || 'Không thể tải Kho tài năng.');
     } finally {
       setPoolLoading(false);
     }
-  }, [user?.companyId, selectedJobId, isSkillGapView]);
+  }, [user?.companyId, isSkillGapView]);
 
   useEffect(() => {
     loadInitial();

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { useRealtime } from './RealtimeContext';
 import { api } from '../services/api';
@@ -139,24 +139,34 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return saved;
   }, []);
 
-  return (
-    <NotificationContext.Provider
-      value={{
-        notifications,
-        unreadCount,
-        loading,
-        selectedNotification,
-        preferences,
-        refreshNotifications,
-        openNotification,
-        closeNotification,
-        markAllRead,
-        savePreferences
-      }}
-    >
-      {children}
-    </NotificationContext.Provider>
+  const value = useMemo(
+    () => ({
+      notifications,
+      unreadCount,
+      loading,
+      selectedNotification,
+      preferences,
+      refreshNotifications,
+      openNotification,
+      closeNotification,
+      markAllRead,
+      savePreferences
+    }),
+    [
+      notifications,
+      unreadCount,
+      loading,
+      selectedNotification,
+      preferences,
+      refreshNotifications,
+      openNotification,
+      closeNotification,
+      markAllRead,
+      savePreferences
+    ]
   );
+
+  return <NotificationContext.Provider value={value}>{children}</NotificationContext.Provider>;
 };
 
 export const useNotifications = () => useContext(NotificationContext);

@@ -54,19 +54,30 @@ export function redactPii(rawText: string, ctx: PiiRedactionContext = {}): PiiRe
     });
   }
 
-  // 2. Social Profile URLs (LinkedIn / Facebook)
-  const profileUrlRegex = /https?:\/\/(?:www\.)?(?:linkedin\.com\/in|facebook\.com|fb\.com)\/[^\s)\],]+/gi;
+  // 2. Social Profile URLs (LinkedIn / Facebook / GitHub, with or without scheme/subdomains)
+  const profileUrlRegex =
+    /(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(?:linkedin\.com\/in|facebook\.com|fb\.com|github\.com)\/[^\s)\],]+/gi;
   text = text.replace(profileUrlRegex, () => {
     counts.profileUrl += 1;
     return '[PROFILE_URL_REDACTED]';
   });
 
-  // 3. Phone numbers (VN +84 / 0xxx with 9-10 digits, or explicit international format)
+  // 2b. Labeled National IDs (CCCD / CMND / Passport) & Date of Birth (run before phone matcher so 12-digit CCCD is tagged as ID)
+  const idNumberRegex =
+    /(?:Số\s*(?:CCCD|CMND)|CCCD|CMND|Căn cước công dân|ID\s*Card|Passport)\s*[:#\-]?\s*[A-Z0-9]{8,12}\b/gi;
+  text = text.replace(idNumberRegex, () => '[ID_REDACTED]');
+
+  const dobRegex =
+    /(?:Ngày sinh|Năm sinh|Sinh ngày|Date of Birth|DOB)\s*[:\-]?\s*\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/gi;
+  text = text.replace(dobRegex, () => '[DOB_REDACTED]');
+
+  // 3. Phone numbers (VN +84 / 0xxx, parenthesized prefixes like (+84)/(028), or international E.164)
   // Uses negative lookbehind/lookahead to avoid matching years (2020-2024) or salary numbers.
-  const phoneRegex = /(?<!\d)(?:\+?84|0)(?:[\s.-]?\d){8,10}(?!\d)/g;
+  const phoneRegex =
+    /(?<![\dA-Za-z])(?:\(\s*\+?\d{1,4}\s*\)|\+\d{1,3}|0)(?:[\s.-]?\(?\d{2,4}\)?){2,5}(?!\d)/g;
   text = text.replace(phoneRegex, (match) => {
     const digitsOnly = match.replace(/\D/g, '');
-    if (digitsOnly.length < 9 || digitsOnly.length > 12) {
+    if (digitsOnly.length < 9 || digitsOnly.length > 13) {
       return match;
     }
     counts.phone += 1;
@@ -99,17 +110,25 @@ export function redactPii(rawText: string, ctx: PiiRedactionContext = {}): PiiRe
     return '[ADDRESS_REDACTED]';
   });
 
-  // 5. Candidate Name (diacritic-insensitive matching for full name or >= 2-word suffix)
+  // 5. Candidate Name (diacritic-insensitive matching for full, suffix, first+last, and reversed VN permutations)
   if (ctx.candidateName) {
     const trimmed = ctx.candidateName.trim();
     const parts = trimmed.split(/\s+/).filter((p) => p.length >= 2);
     if (parts.length >= 2) {
-      const variants = new Set<string>([trimmed, stripVietnameseDiacritics(trimmed)]);
-      // Also match last 2 words (e.g. "Văn An" / "Van An") when full name has >= 3 words
+      const variants = new Set<string>([
+        trimmed,
+        stripVietnameseDiacritics(trimmed),
+        `${parts[parts.length - 1]} ${parts[0]}`,
+        stripVietnameseDiacritics(`${parts[parts.length - 1]} ${parts[0]}`)
+      ]);
       if (parts.length >= 3) {
         const lastTwo = parts.slice(-2).join(' ');
-        variants.add(lastTwo);
-        variants.add(stripVietnameseDiacritics(lastTwo));
+        const firstLast = `${parts[0]} ${parts[parts.length - 1]}`;
+        const givenFirst = `${parts.slice(1).join(' ')} ${parts[0]}`;
+        for (const v of [lastTwo, firstLast, givenFirst]) {
+          variants.add(v);
+          variants.add(stripVietnameseDiacritics(v));
+        }
       }
 
       // Build diacritic-tolerant replacement by scanning normalized text

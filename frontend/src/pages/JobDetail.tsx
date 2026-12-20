@@ -1,12 +1,17 @@
-﻿import React, { useState, useEffect } from 'react';
+﻿import React, { Suspense, useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { getJobById, ALL_JOBS, DetailedJob } from '../data/jobsData';
+import type { DetailedJob } from '../data/jobsData';
 import { useAuth } from '../context/AuthContext';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import { AppDialogModal } from '../components/common/AppDialogModal';
-import { JobAiMatchDrawer } from '../components/cv-assistant/JobAiMatchDrawer';
-import { CvImprovementWorkspace } from '../components/cv-assistant/CvImprovementWorkspace';
 import type { CvVaultItem, CvVersionItem } from '../types';
+
+const JobAiMatchDrawer = React.lazy(() =>
+  import('../components/cv-assistant/JobAiMatchDrawer').then((m) => ({ default: m.JobAiMatchDrawer }))
+);
+const CvImprovementWorkspace = React.lazy(() =>
+  import('../components/cv-assistant/CvImprovementWorkspace').then((m) => ({ default: m.CvImprovementWorkspace }))
+);
 import '../styles/job-detail.css';
 import '../styles/cv-assistant.css';
 import {
@@ -30,19 +35,18 @@ export const JobDetail: React.FC = () => {
   const navigate = useNavigate();
   const { isAuthenticated, role, user } = useAuth();
 
-  const initialStaticJob = id ? getJobById(id) : undefined;
-  const [job, setJob] = useState<DetailedJob | undefined>(initialStaticJob);
-  const [loadingJob, setLoadingJob] = useState<boolean>(!initialStaticJob && Boolean(id));
+  const [job, setJob] = useState<DetailedJob | undefined>(undefined);
+  const [catalogJobs, setCatalogJobs] = useState<DetailedJob[]>([]);
+  const [loadingJob, setLoadingJob] = useState<boolean>(Boolean(id));
   const [roleAlertMessage, setRoleAlertMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
     let isMounted = true;
-    const staticFallback = getJobById(id);
-    if (!staticFallback) setLoadingJob(true);
+    setLoadingJob(true);
 
     api.getJobById(id)
-      .then((item) => {
+      .then(async (item) => {
         if (!isMounted || !item) return;
         const locObj = typeof item.location === 'object' ? item.location : undefined;
         const locStr =
@@ -58,36 +62,45 @@ export const JobDetail: React.FC = () => {
         const expStr =
           typeof item.experience === 'object'
             ? item.experience?.experienceText || '1+ năm kinh nghiệm'
-            : item.experience || staticFallback?.experience || '1+ năm kinh nghiệm';
+            : item.experience || '1+ năm kinh nghiệm';
 
         setJob({
-          ...(staticFallback || ALL_JOBS[0]),
           id: item.jobId || item.id || id,
-          title: item.title || staticFallback?.title || 'Vị trí tuyển dụng',
-          companyName: item.companyName || staticFallback?.companyName || 'Doanh nghiệp đối tác',
-          companyScale: item.companyScale || staticFallback?.companyScale || '100 - 500 nhân viên',
+          title: item.title || 'Vị trí tuyển dụng',
+          companyName: item.companyName || 'Doanh nghiệp đối tác',
+          companyScale: item.companyScale || '100 - 500 nhân viên',
+          isVerified: true,
           location: locStr,
-          rawLocation: locObj || staticFallback?.rawLocation,
+          rawLocation: locObj,
           salaryText: salText,
-          salaryMin: salObj?.min !== undefined ? Number(salObj.min) : staticFallback?.salaryMin || 15,
-          salaryMax: salObj?.max !== undefined ? Number(salObj.max) : staticFallback?.salaryMax || 35,
+          salaryMin: salObj?.min !== undefined ? Number(salObj.min) : 15,
+          salaryMax: salObj?.max !== undefined ? Number(salObj.max) : 35,
           experience: expStr,
-          level: item.level || staticFallback?.level || 'Senior',
-          workType: item.workplaceType || item.workType || staticFallback?.workType || 'Hybrid',
-          skills: Array.isArray(item.skills) && item.skills.length > 0 ? item.skills : staticFallback?.skills || [],
-          description: item.description || staticFallback?.description || '',
-          requirements: Array.isArray(item.requirements) && item.requirements.length > 0
-            ? item.requirements
-            : staticFallback?.requirements || [],
-          benefits: Array.isArray(item.benefits) && item.benefits.length > 0
-            ? item.benefits
-            : staticFallback?.benefits || [],
-          deadline: item.deadline || staticFallback?.deadline || '2026-12-31T23:59:59.000Z',
-          isVerified: true
+          postedTime: item.postedTime || 'Mới đăng',
+          level: (item.level as DetailedJob['level']) || 'Senior Specialist',
+          workType: (item.workplaceType || item.workType || 'Hybrid linh hoạt') as DetailedJob['workType'],
+          skills: Array.isArray(item.skills) ? item.skills : [],
+          perks: 'Đãi ngộ cạnh tranh',
+          perkType: 'star',
+          logoGradient: 'linear-gradient(135deg, #095744, #0d7a5f)',
+          logoType: 'cloud',
+          description: item.description || '',
+          requirements: Array.isArray(item.requirements) ? item.requirements : [],
+          benefits: Array.isArray(item.benefits) ? item.benefits : [],
+          deadline: item.deadline || '2026-12-31T23:59:59.000Z',
+          companyId: item.companyId
         });
       })
-      .catch(() => {
-        // Keep static fallback if offline
+      .catch(async () => {
+        try {
+          const mod = await import('../data/jobsData');
+          if (!isMounted) return;
+          setCatalogJobs(mod.ALL_JOBS);
+          const staticFallback = mod.getJobById(id);
+          if (staticFallback) setJob(staticFallback);
+        } catch {
+          // ignore
+        }
       })
       .finally(() => {
         if (isMounted) setLoadingJob(false);
@@ -187,12 +200,12 @@ export const JobDetail: React.FC = () => {
     const checkStatus = () => {
       try {
         const saved = localStorage.getItem('candidate_applications');
-        if (saved && job) {
+        if (saved && id) {
           const apps = JSON.parse(saved);
           if (Array.isArray(apps)) {
             const applied = apps.some(
               (a: any) =>
-                (a.jobId === job.id || a.jobTitle === job.title) &&
+                (a.jobId === id || a.id === id) &&
                 a.status !== 'Đã rút đơn' &&
                 a.status !== 'WITHDRAWN'
             );
@@ -209,10 +222,10 @@ export const JobDetail: React.FC = () => {
     // Also check live API if candidate is logged in
     api.getMyApplications()
       .then((items) => {
-        if (Array.isArray(items) && job) {
+        if (Array.isArray(items) && id) {
           const applied = items.some(
             (item: any) =>
-              (item.jobId === job.id || item.jobTitle === job.title) &&
+              (item.jobId === id || item.id === id) &&
               item.status !== 'WITHDRAWN' &&
               item.status !== 'Đã rút đơn'
           );
@@ -223,7 +236,7 @@ export const JobDetail: React.FC = () => {
       })
       .catch(() => {});
 
-    if (job?.id) {
+    if (id) {
       api.getMyCvs()
         .then((items) => {
           if (!Array.isArray(items) || items.length === 0) {
@@ -249,7 +262,7 @@ export const JobDetail: React.FC = () => {
         })
         .catch(() => {});
 
-      api.getJobCvMatch(job.id)
+      api.getJobCvMatch(id)
         .then((res) => {
           if (Array.isArray(res?.optimizedVersions) && res.optimizedVersions.length > 0) {
             setOptimizedForThisJob(res.optimizedVersions);
@@ -260,7 +273,7 @@ export const JobDetail: React.FC = () => {
         })
         .catch(() => {});
     }
-  }, [job, isAuthenticated, role]);
+  }, [id, isAuthenticated, role]);
 
   useEffect(() => {
     if (!selectedVaultCvId || !isApplyModalOpen) return;
@@ -271,6 +284,14 @@ export const JobDetail: React.FC = () => {
       })
       .catch(() => setVaultVersions([]));
   }, [selectedVaultCvId, isApplyModalOpen]);
+
+  const relatedJobs = useMemo(() => {
+    if (!job) return [];
+    const cityPrefix = (job.location || '').split(',')[0] || '';
+    return catalogJobs
+      .filter((j) => j.id !== job.id && (j.level === job.level || (cityPrefix && j.location.includes(cityPrefix))))
+      .slice(0, 3);
+  }, [catalogJobs, job]);
 
   if (loadingJob) {
     return (
@@ -310,11 +331,6 @@ export const JobDetail: React.FC = () => {
       </div>
     );
   }
-
-  // Related jobs (same province or same level, excluding current job)
-  const relatedJobs = ALL_JOBS.filter(
-    (j) => j.id !== job.id && (j.level === job.level || j.location.includes(job.location.split(',')[0]))
-  ).slice(0, 3);
 
   const handleAiMatchClick = () => {
     if (!isAuthenticated) {
@@ -1194,48 +1210,52 @@ export const JobDetail: React.FC = () => {
         onCancel={() => setRoleAlertMessage(null)}
       />
 
-      <JobAiMatchDrawer
-        jobId={job.id}
-        jobTitle={job.title}
-        isOpen={isMatchDrawerOpen}
-        onClose={() => setIsMatchDrawerOpen(false)}
-        onStartOptimize={(cv, versionId) => {
-          setIsMatchDrawerOpen(false);
-          setOptimizeSession({ cv, baseVersionId: versionId });
-        }}
-        onProceedApply={(cv, versionId) => {
-          setIsMatchDrawerOpen(false);
-          setCvOption('vault');
-          setSelectedVaultCvId(cv.cvId);
-          setSelectedVaultVersionId(versionId);
-          setIsApplyModalOpen(true);
-        }}
-      />
+      <Suspense fallback={null}>
+        {isMatchDrawerOpen && (
+          <JobAiMatchDrawer
+            jobId={job.id}
+            jobTitle={job.title}
+            isOpen={isMatchDrawerOpen}
+            onClose={() => setIsMatchDrawerOpen(false)}
+            onStartOptimize={(cv, versionId) => {
+              setIsMatchDrawerOpen(false);
+              setOptimizeSession({ cv, baseVersionId: versionId });
+            }}
+            onProceedApply={(cv, versionId) => {
+              setIsMatchDrawerOpen(false);
+              setCvOption('vault');
+              setSelectedVaultCvId(cv.cvId);
+              setSelectedVaultVersionId(versionId);
+              setIsApplyModalOpen(true);
+            }}
+          />
+        )}
 
-      {optimizeSession && (
-        <CvImprovementWorkspace
-          mode="JOB"
-          cvId={optimizeSession.cv.cvId}
-          baseVersionId={optimizeSession.baseVersionId}
-          latestVersionNumber={optimizeSession.cv.latestVersionNumber || 1}
-          cvTitle={optimizeSession.cv.fileName}
-          jobId={job.id}
-          jobTitle={job.title}
-          onClose={() => setOptimizeSession(null)}
-          onVersionSaved={(newVer) => {
-            setOptimizedForThisJob((prev) => [newVer, ...prev]);
-            setSelectedVaultCvId(newVer.cvId);
-            setSelectedVaultVersionId(newVer.versionId);
-          }}
-          onApplyWithVersion={(newVer) => {
-            setOptimizeSession(null);
-            setCvOption('vault');
-            setSelectedVaultCvId(newVer.cvId);
-            setSelectedVaultVersionId(newVer.versionId);
-            setIsApplyModalOpen(true);
-          }}
-        />
-      )}
+        {optimizeSession && (
+          <CvImprovementWorkspace
+            mode="JOB"
+            cvId={optimizeSession.cv.cvId}
+            baseVersionId={optimizeSession.baseVersionId}
+            latestVersionNumber={optimizeSession.cv.latestVersionNumber || 1}
+            cvTitle={optimizeSession.cv.fileName}
+            jobId={job.id}
+            jobTitle={job.title}
+            onClose={() => setOptimizeSession(null)}
+            onVersionSaved={(newVer) => {
+              setOptimizedForThisJob((prev) => [newVer, ...prev]);
+              setSelectedVaultCvId(newVer.cvId);
+              setSelectedVaultVersionId(newVer.versionId);
+            }}
+            onApplyWithVersion={(newVer) => {
+              setOptimizeSession(null);
+              setCvOption('vault');
+              setSelectedVaultCvId(newVer.cvId);
+              setSelectedVaultVersionId(newVer.versionId);
+              setIsApplyModalOpen(true);
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

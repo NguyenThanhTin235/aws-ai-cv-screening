@@ -371,3 +371,28 @@ test('resolveAndLock rejects document pointers without an application and missin
     ApplicationNotReadyError
   );
 });
+
+test('collectAndRedact processes PARTIAL_SUCCESS blocks instead of failing the pipeline', async () => {
+  const s3Puts = [];
+  const res = await collectAndRedact(
+    { applicationId: 'app_partial', jobId: 'j1', candidateId: 'u1', companyId: 'c1', textractJobId: 'tj_partial' },
+    {
+      textractClient: {
+        async send() {
+          return {
+            JobStatus: 'PARTIAL_SUCCESS',
+            StatusMessage: 'Page 2 unreadable',
+            Blocks: [{ BlockType: 'LINE', Text: 'Node.js TypeScript Backend Engineer', Confidence: 94, Page: 1 }]
+          };
+        }
+      },
+      docClient: { async send() { return { Item: { candidateName: 'Nguyen Van A' } }; } },
+      s3Client: { async send(cmd) { s3Puts.push(cmd.input); return {}; } },
+      bucketName: 'test-bucket'
+    }
+  );
+  assert.equal(res.textractStatus, 'SUCCEEDED');
+  assert.equal(res.pageCount, 1);
+  assert.equal(s3Puts.length, 1);
+  assert.equal(s3Puts[0].Key, 'verified/app_partial/sanitized.txt');
+});

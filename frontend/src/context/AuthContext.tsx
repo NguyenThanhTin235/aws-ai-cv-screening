@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { UserProfile, UserRole } from '../types';
 import { hasPermission as hasOne } from '../utils/permissions';
 import { api } from '../services/api';
@@ -30,6 +30,7 @@ interface AuthContextType {
   hasPermission: (permission: string) => boolean;
   hasAnyPermission: (permissions: string[]) => boolean;
   refreshPermissions: () => Promise<void>;
+  ensureCompanyAssociation: (companyName: string) => Promise<UserProfile>;
   logoutAllDevices: () => Promise<void>;
 }
 
@@ -118,6 +119,14 @@ const saveUserToRegistry = (profile: UserProfile) => {
   } catch (err) {
     console.error('Failed to save user in local registry:', err);
   }
+};
+
+const hydrateLocalCompanyName = (profile: UserProfile): UserProfile => {
+  if (profile.companyName) return profile;
+  const registeredProfile = getRegisteredUsersMap()[profile.email.trim().toLowerCase()];
+  return registeredProfile?.companyName
+    ? { ...profile, companyName: registeredProfile.companyName }
+    : profile;
 };
 
 // Helper to format fallback display name nicely if user never registered
@@ -228,20 +237,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const userRef = useRef<UserProfile | null>(null);
+  userRef.current = user;
 
-  const refreshPermissions = async () => {
+  const logout = useCallback(() => {
+    setUser(null);
+    setToken(null);
+    api.setToken(null);
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('auth_refresh_token');
+    localStorage.removeItem('auth_user');
+    localStorage.removeItem('candidate_applications');
+    localStorage.removeItem('saved_job_ids');
+    // Notice: cloudjob_registered_users is kept so user profile is preserved on next login!
+  }, []);
+
+  const refreshPermissions = useCallback(async () => {
     const activeToken = token || localStorage.getItem('auth_token');
     if (!activeToken || activeToken.startsWith('mock-jwt-token-')) return;
     api.setToken(activeToken);
     const permissionData = await api.getMyPermissions();
     const stored = localStorage.getItem('auth_user');
-    const base = stored ? JSON.parse(stored) as UserProfile : user;
+    const base = stored ? (JSON.parse(stored) as UserProfile) : userRef.current;
     if (!base) return;
     const updated: UserProfile = {
       ...base,
       id: permissionData.userId || base.id,
       email: permissionData.email || base.email,
       fullName: permissionData.fullName || base.fullName,
+      companyName: permissionData.companyName || base.companyName,
       role: permissionData.role || base.role,
       platformRole: permissionData.platformRole as UserProfile['platformRole'],
       companyId: permissionData.companyId,
@@ -253,21 +277,91 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(updated);
     localStorage.setItem('auth_user', JSON.stringify(updated));
     saveUserToRegistry(updated);
-  };
+  }, [token]);
 
-  const logoutAllDevices = async () => {
+  const ensureCompanyAssociation = useCallback(async (companyName: string): Promise<UserProfile> => {
+    const currentUser = userRef.current;
+    if (!currentUser || currentUser.role !== 'recruiter') {
+      throw new Error('Chỉ tài khoản nhà tuyển dụng mới có thể tạo hồ sơ doanh nghiệp.');
+    }
+    if (currentUser.companyId) return currentUser;
+
+    const cleanCompanyName = companyName.trim() || currentUser.companyName?.trim() || '';
+    if (!cleanCompanyName) {
+      throw new Error('Tài khoản chưa có tên doanh nghiệp. Vui lòng hoàn tất thông tin doanh nghiệp trước khi đăng tin.');
+    }
+
+    const company = await api.createCompany({ companyName: cleanCompanyName });
+    if (!company?.companyId) {
+      throw new Error('Không thể tạo hồ sơ doanh nghiệp. Vui lòng thử lại.');
+    }
+
+    let updatedUser: UserProfile = {
+      ...currentUser,
+      companyName: cleanCompanyName,
+      companyId: company.companyId,
+      companyRole: 'company_owner'
+    };
+
+    const activeToken = token || localStorage.getItem('auth_token');
+    if (activeToken && !activeToken.startsWith('mock-jwt-token-')) {
+      const refreshToken = localStorage.getItem('auth_refresh_token');
+      if (!refreshToken) {
+        logout();
+        throw new Error('Đã tạo hồ sơ doanh nghiệp. Vui lòng đăng nhập lại để tiếp tục đăng tin.');
+      }
+
+      try {
+        const refreshed = await cognitoInitiateAuth('REFRESH_TOKEN_AUTH', {
+          REFRESH_TOKEN: refreshToken
+        });
+        const newIdToken = refreshed.IdToken;
+        if (!newIdToken) throw new Error('Cognito did not return a refreshed ID token.');
+        const claims = decodeJwtPayload(newIdToken);
+        updatedUser = {
+          ...updatedUser,
+          companyId: String(claims?.['custom:company_id'] || company.companyId),
+          companyRole: (claims?.['custom:company_role'] as UserProfile['companyRole']) || 'company_owner',
+          tokenVersion: Number(claims?.['custom:token_version']) || currentUser.tokenVersion
+        };
+        setToken(newIdToken);
+        api.setToken(newIdToken);
+        localStorage.setItem('auth_token', newIdToken);
+      } catch {
+        logout();
+        throw new Error('Đã tạo hồ sơ doanh nghiệp. Vui lòng đăng nhập lại để tiếp tục đăng tin.');
+      }
+    }
+
+    setUser(updatedUser);
+    localStorage.setItem('auth_user', JSON.stringify(updatedUser));
+    saveUserToRegistry(updatedUser);
+    return updatedUser;
+  }, [logout, token]);
+
+  const logoutAllDevices = useCallback(async () => {
     await api.logoutAllDevices();
     logout();
-  };
+  }, [logout]);
 
-  const permissions = user?.permissions || [];
-  const hasPermission = (permission: string) => {
-    if (hasOne(permissions, permission)) return true;
-    // Existing Cognito admin profiles may not have the newly added permission payload yet.
-    // Show the management entry points while the API remains the final authorization gate.
-    return user?.role === 'admin' && permissions.length === 0 && ADMIN_NAV_PERMISSIONS.includes(permission);
-  };
-  const hasAnyPermission = (required: string[]) => required.some((permission) => hasPermission(permission));
+  const permissions = user?.permissions;
+  const userRole = user?.role;
+
+  const hasPermission = useCallback(
+    (permission: string) => {
+      const currentPermissions = permissions || [];
+      if (hasOne(currentPermissions, permission)) return true;
+      // Existing Cognito admin profiles may not have the newly added permission payload yet.
+      // Show the management entry points while the API remains the final authorization gate.
+      return userRole === 'admin' && currentPermissions.length === 0 && ADMIN_NAV_PERMISSIONS.includes(permission);
+    },
+    [permissions, userRole]
+  );
+
+  const hasAnyPermission = useCallback(
+    (required: string[]) => required.some((permission) => hasPermission(permission)),
+    [hasPermission]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -279,7 +373,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (savedToken && savedUser) {
         try {
-          const parsedUser = JSON.parse(savedUser) as UserProfile;
+          const parsedUser = hydrateLocalCompanyName(JSON.parse(savedUser) as UserProfile);
           if (savedToken.startsWith('mock-jwt-token-') && !ENABLE_DEMO_AUTH) {
             throw new Error('Demo session is disabled outside local development.');
           }
@@ -349,21 +443,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!token || token.startsWith('mock-jwt-token-')) return;
     api.setToken(token);
-    const stored = localStorage.getItem('auth_user');
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored) as UserProfile;
-        setUser(parsed);
-      } catch {
-        // Keep the current profile while asking the backend to refresh it.
-      }
-    }
     refreshPermissions().catch((error) => {
       console.warn('Could not refresh account permissions:', error);
     });
-  }, [token]);
+  }, [token, refreshPermissions]);
 
-  const login = async (email: string, pass: string): Promise<{ success: boolean; role: UserRole }> => {
+  const login = useCallback(async (email: string, pass: string): Promise<{ success: boolean; role: UserRole }> => {
     setIsLoading(true);
     const cleanEmail = email.trim();
     const normalizedEmail = cleanEmail.toLowerCase();
@@ -379,7 +464,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const idToken = authResult.IdToken;
         const payload = decodeJwtPayload(idToken);
         const role = resolveRoleFromCognitoPayload(payload);
-        const profile: UserProfile = {
+        const registeredProfile = getRegisteredUsersMap()[normalizedEmail];
+        const profile: UserProfile = hydrateLocalCompanyName({
           id: (payload?.sub as string) || `usr_${Date.now()}`,
           email: (payload?.email as string) || cleanEmail,
           fullName:
@@ -388,8 +474,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             formatDisplayName(cleanEmail),
           role,
           companyId: payload?.['custom:company_id'] as string | undefined,
+          companyName: registeredProfile?.companyName,
           createdAt: new Date().toISOString()
-        };
+        });
 
         setUser(profile);
         setToken(idToken);
@@ -458,9 +545,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(false);
 
     return { success: true, role: profile.role };
-  };
+  }, []);
 
-  const register = async (data: RegisterData): Promise<{ success: boolean; email: string }> => {
+  const register = useCallback(async (data: RegisterData): Promise<{ success: boolean; email: string }> => {
     setIsLoading(true);
     const cleanEmail = data.email.trim();
     const cleanFullName = data.fullName.trim();
@@ -495,17 +582,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
       throw err;
     }
-  };
+  }, []);
 
-  const resendOtp = async (email: string): Promise<void> => {
+  const resendOtp = useCallback(async (email: string): Promise<void> => {
     const cleanEmail = email.trim();
     await cognitoRequest('ResendConfirmationCode', {
       ClientId: COGNITO_CLIENT_ID,
       Username: cleanEmail
     });
-  };
+  }, []);
 
-  const verifyOtp = async (email: string, otp: string): Promise<boolean> => {
+  const verifyOtp = useCallback(async (email: string, otp: string): Promise<boolean> => {
     setIsLoading(true);
     const cleanEmail = email.trim();
     const cleanOtp = otp.trim();
@@ -526,7 +613,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         Username: cleanEmail,
         ConfirmationCode: cleanOtp,
         ClientMetadata: {
-          role: pendingProfile.role === 'recruiter' ? 'recruiter' : 'candidate'
+          role: pendingProfile.role === 'recruiter' ? 'recruiter' : 'candidate',
+          companyName: String(pendingProfile.companyName || '').trim()
         }
       });
 
@@ -538,14 +626,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
       throw err;
     }
-  };
+  }, []);
 
-  const requestPasswordReset = async (email: string): Promise<void> => {
+  const requestPasswordReset = useCallback(async (email: string): Promise<void> => {
     const cleanEmail = email.trim();
     await cognitoRequest('ForgotPassword', { ClientId: COGNITO_CLIENT_ID, Username: cleanEmail });
-  };
+  }, []);
 
-  const confirmPasswordReset = async (email: string, code: string, newPassword: string): Promise<void> => {
+  const confirmPasswordReset = useCallback(async (email: string, code: string, newPassword: string): Promise<void> => {
     const cleanEmail = email.trim();
     await cognitoRequest('ConfirmForgotPassword', {
       ClientId: COGNITO_CLIENT_ID,
@@ -553,21 +641,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ConfirmationCode: code.trim(),
       Password: newPassword
     });
-  };
+  }, []);
 
-  const logout = () => {
-    setUser(null);
-    setToken(null);
-    api.setToken(null);
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('auth_refresh_token');
-    localStorage.removeItem('auth_user');
-    localStorage.removeItem('candidate_applications');
-    localStorage.removeItem('saved_job_ids');
-    // Notice: cloudjob_registered_users is kept so user profile is preserved on next login!
-  };
-
-  const switchRole = (newRole: UserRole) => {
+  const switchRole = useCallback((newRole: UserRole) => {
     if (!ENABLE_DEMO_AUTH) return;
     const demo = DEMO_USERS[newRole];
     setUser(demo);
@@ -576,9 +652,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     api.setToken(mockToken);
     localStorage.setItem('auth_token', mockToken);
     localStorage.setItem('auth_user', JSON.stringify(demo));
-  };
+  }, []);
 
-  const loginWithFederatedTokens = (
+  const loginWithFederatedTokens = useCallback((
     tokens: { idToken: string; accessToken: string },
     profileData: Partial<UserProfile>
   ) => {
@@ -599,31 +675,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('auth_token', tokens.idToken);
     localStorage.setItem('auth_user', JSON.stringify(profile));
     saveUserToRegistry(profile);
-  };
+  }, []);
+
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      role: user?.role || null,
+      token,
+      isAuthenticated: !!user,
+      isLoading,
+      login,
+      register,
+      verifyOtp,
+      resendOtp,
+      requestPasswordReset,
+      confirmPasswordReset,
+      logout,
+      switchRole,
+      loginWithFederatedTokens,
+      hasPermission,
+      hasAnyPermission,
+      refreshPermissions,
+      ensureCompanyAssociation,
+      logoutAllDevices
+    }),
+    [
+      user,
+      token,
+      isLoading,
+      login,
+      register,
+      verifyOtp,
+      resendOtp,
+      requestPasswordReset,
+      confirmPasswordReset,
+      logout,
+      switchRole,
+      loginWithFederatedTokens,
+      hasPermission,
+      hasAnyPermission,
+      refreshPermissions,
+      ensureCompanyAssociation,
+      logoutAllDevices
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        role: user?.role || null,
-        token,
-        isAuthenticated: !!user,
-        isLoading,
-        login,
-        register,
-        verifyOtp,
-        resendOtp,
-        requestPasswordReset,
-        confirmPasswordReset,
-        logout,
-        switchRole,
-        loginWithFederatedTokens,
-        hasPermission,
-        hasAnyPermission,
-        refreshPermissions,
-        logoutAllDevices
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

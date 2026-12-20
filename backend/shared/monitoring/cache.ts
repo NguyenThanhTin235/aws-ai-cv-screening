@@ -1,4 +1,5 @@
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { logWarn } from '../logger.js';
 
 interface MemoryEntry<T> {
   value: T;
@@ -6,7 +7,24 @@ interface MemoryEntry<T> {
   expiresAtMs: number;
 }
 
+const MAX_MEMORY_CACHE_ENTRIES = 100;
 const memoryCache = new Map<string, MemoryEntry<unknown>>();
+
+function setBoundedMemoryCache(key: string, entry: MemoryEntry<unknown>, nowMs: number): void {
+  if (!memoryCache.has(key) && memoryCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
+    for (const [k, existing] of memoryCache.entries()) {
+      if (existing.expiresAtMs <= nowMs) {
+        memoryCache.delete(k);
+      }
+    }
+    while (memoryCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
+      const oldestKey = memoryCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      memoryCache.delete(oldestKey);
+    }
+  }
+  memoryCache.set(key, entry);
+}
 
 export const TIME_RANGE_CONFIG = {
   '1h': { durationMs: 3_600_000, periodSeconds: 60, cacheTtlSeconds: 60 },
@@ -58,7 +76,7 @@ export async function withMonitoringCache<T>(options: MonitoringCacheOptions<T>)
       const expiresAtMs = Number(cachedRecord.expiresAtMs || 0);
       fallback = { value: cachedRecord.payload as T, cachedAt, expiresAtMs };
       if (!forceRefresh && expiresAtMs > nowMs) {
-        memoryCache.set(key, fallback);
+        setBoundedMemoryCache(key, fallback, nowMs);
         return { data: fallback.value, cachedAt, fromCache: true, stale: false };
       }
     }
@@ -71,7 +89,7 @@ export async function withMonitoringCache<T>(options: MonitoringCacheOptions<T>)
     const cachedAt = new Date().toISOString();
     const expiresAtMs = Date.now() + ttlSeconds * 1000;
     const entry = { value, cachedAt, expiresAtMs };
-    memoryCache.set(key, entry);
+    setBoundedMemoryCache(key, entry, Date.now());
     try {
       await ddb.send(new PutCommand({
         TableName: tableName,
@@ -84,8 +102,11 @@ export async function withMonitoringCache<T>(options: MonitoringCacheOptions<T>)
           expire_at: Math.floor(Date.now() / 1000) + ttlSeconds
         }
       }));
-    } catch {
-      // Cache writes are best-effort; return fresh source data even if DDB is unavailable.
+    } catch (putErr) {
+      logWarn('MONITORING_CACHE_PUT_FAILED', {
+        cacheKey,
+        error: putErr instanceof Error ? putErr.message : String(putErr)
+      });
     }
     return { data: value, cachedAt, fromCache: false, stale: false };
   } catch (error) {

@@ -1,21 +1,30 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useState, useEffect, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useRealtime } from '../context/RealtimeContext';
 import { useNotifications } from '../context/NotificationContext';
-import { NotificationCenterPanel } from '../components/common/NotificationCenterPanel';
-import { ALL_JOBS, DetailedJob } from '../data/jobsData';
+import type { DetailedJob } from '../data/jobsData';
 import { api } from '../services/api';
 import type { AIEvaluation, AiStatus } from '../types';
 import { CompanyAvatar } from '../components/common/CompanyAvatar';
 import { AppDialogModal } from '../components/common/AppDialogModal';
-import { PrivacyDsrTab } from './candidate/PrivacyDsrTab';
-import { CvImprovementWorkspace } from '../components/cv-assistant/CvImprovementWorkspace';
-import { CvVersionHistoryModal } from '../components/cv-assistant/CvVersionHistoryModal';
 import { formatMatchLevel } from '../utils/viLabels';
 import { validateCvFile } from '../utils/validators';
 import '../styles/candidate-dashboard.css';
 import '../styles/cv-assistant.css';
+
+const NotificationCenterPanel = React.lazy(() =>
+  import('../components/common/NotificationCenterPanel').then((m) => ({ default: m.NotificationCenterPanel }))
+);
+const PrivacyDsrTab = React.lazy(() =>
+  import('./candidate/PrivacyDsrTab').then((m) => ({ default: m.PrivacyDsrTab }))
+);
+const CvImprovementWorkspace = React.lazy(() =>
+  import('../components/cv-assistant/CvImprovementWorkspace').then((m) => ({ default: m.CvImprovementWorkspace }))
+);
+const CvVersionHistoryModal = React.lazy(() =>
+  import('../components/cv-assistant/CvVersionHistoryModal').then((m) => ({ default: m.CvVersionHistoryModal }))
+);
 
 type ActiveTab =
   | 'saved-jobs'
@@ -235,12 +244,19 @@ export const CandidateDashboard: React.FC = () => {
   // Pagination / Display limit for Applied Jobs (defaults to 3 items)
   const [appliedJobsLimit, setAppliedJobsLimit] = useState<number>(3);
 
-  const filteredApplications = applications.filter((app) => {
-    if (selectedStatusFilter === 'Tất cả') return app.status !== 'Đã rút đơn';
-    return app.status === selectedStatusFilter;
-  });
+  const filteredApplications = useMemo(
+    () =>
+      applications.filter((app) => {
+        if (selectedStatusFilter === 'Tất cả') return app.status !== 'Đã rút đơn';
+        return app.status === selectedStatusFilter;
+      }),
+    [applications, selectedStatusFilter]
+  );
 
-  const visibleApplications = filteredApplications.slice(0, appliedJobsLimit);
+  const visibleApplications = useMemo(
+    () => filteredApplications.slice(0, appliedJobsLimit),
+    [filteredApplications, appliedJobsLimit]
+  );
 
   // Sync Applications with API
   const { subscribe } = useRealtime();
@@ -332,14 +348,29 @@ export const CandidateDashboard: React.FC = () => {
     });
   }, [subscribe]);
 
+  const [catalogJobs, setCatalogJobs] = useState<DetailedJob[]>([]);
+
+  useEffect(() => {
+    let mounted = true;
+    import('../data/jobsData')
+      .then((m) => {
+        if (mounted) {
+          setCatalogJobs(m.ALL_JOBS);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   // 2. Saved Jobs State
   const [savedJobIds, setSavedJobIds] = useState<string[]>(() => {
     try {
       const stored = localStorage.getItem('saved_job_ids');
       if (stored) return JSON.parse(stored);
     } catch {}
-    // Default saved jobs (first 2 from ALL_JOBS)
-    return [ALL_JOBS[2]?.id, ALL_JOBS[3]?.id].filter(Boolean);
+    return [];
   });
 
   // Keep saved jobs in sync when switching tabs or when localStorage updates
@@ -352,16 +383,23 @@ export const CandidateDashboard: React.FC = () => {
     } catch {}
   }, [activeTab]);
 
-  const savedJobsList: DetailedJob[] = ALL_JOBS.filter((j) => savedJobIds.includes(j.id));
+  const savedJobsList: DetailedJob[] = useMemo(
+    () => catalogJobs.filter((j) => savedJobIds.includes(j.id)),
+    [catalogJobs, savedJobIds]
+  );
 
   // Pagination for Saved Jobs (3 jobs per page)
   const SAVED_JOBS_PER_PAGE = 3;
   const [savedJobsPage, setSavedJobsPage] = useState<number>(1);
   const totalSavedPages = Math.ceil(savedJobsList.length / SAVED_JOBS_PER_PAGE) || 1;
   const currentSavedPage = Math.min(savedJobsPage, totalSavedPages);
-  const paginatedSavedJobs = savedJobsList.slice(
-    (currentSavedPage - 1) * SAVED_JOBS_PER_PAGE,
-    currentSavedPage * SAVED_JOBS_PER_PAGE
+  const paginatedSavedJobs = useMemo(
+    () =>
+      savedJobsList.slice(
+        (currentSavedPage - 1) * SAVED_JOBS_PER_PAGE,
+        currentSavedPage * SAVED_JOBS_PER_PAGE
+      ),
+    [savedJobsList, currentSavedPage]
   );
 
   // Similar Jobs Display Limit (defaults to 2 items)
@@ -386,26 +424,29 @@ export const CandidateDashboard: React.FC = () => {
   };
 
   // Compute similar jobs based on saved jobs
-  const savedSkills = new Set<string>();
-  const savedLevels = new Set<string>();
-  savedJobsList.forEach((j) => {
-    j.skills.forEach((s) => savedSkills.add(s.toLowerCase()));
-    if (j.level) savedLevels.add(j.level);
-  });
+  const similarJobsList = useMemo(() => {
+    const savedSkills = new Set<string>();
+    const savedLevels = new Set<string>();
+    savedJobsList.forEach((j) => {
+      j.skills.forEach((s) => savedSkills.add(s.toLowerCase()));
+      if (j.level) savedLevels.add(j.level);
+    });
 
-  const similarJobsList = ALL_JOBS.filter((job) => {
-    if (savedJobIds.includes(job.id)) return false;
-    if (savedSkills.size === 0) return true;
-    const matchesSkill = job.skills.some((s) => savedSkills.has(s.toLowerCase()));
-    const matchesLevel = job.level && savedLevels.has(job.level);
-    return matchesSkill || matchesLevel;
-  })
-    .sort((a, b) => {
-      const countA = a.skills.filter((s) => savedSkills.has(s.toLowerCase())).length;
-      const countB = b.skills.filter((s) => savedSkills.has(s.toLowerCase())).length;
-      return countB - countA;
-    })
-    .slice(0, 8);
+    return catalogJobs
+      .filter((job) => {
+        if (savedJobIds.includes(job.id)) return false;
+        if (savedSkills.size === 0) return true;
+        const matchesSkill = job.skills.some((s) => savedSkills.has(s.toLowerCase()));
+        const matchesLevel = job.level && savedLevels.has(job.level);
+        return matchesSkill || matchesLevel;
+      })
+      .sort((a, b) => {
+        const countA = a.skills.filter((s) => savedSkills.has(s.toLowerCase())).length;
+        const countB = b.skills.filter((s) => savedSkills.has(s.toLowerCase())).length;
+        return countB - countA;
+      })
+      .slice(0, 8);
+  }, [catalogJobs, savedJobsList, savedJobIds]);
 
   // 3. Job Preferences State
   const [preferences, setPreferences] = useState<JobPreferences>(() => {
@@ -481,10 +522,12 @@ export const CandidateDashboard: React.FC = () => {
   };
 
   // 4. Matching Jobs based on Preferences or Skills
-  const matchingJobsList = ALL_JOBS.filter((job) => {
-    const skillList = preferences.skills.toLowerCase().split(',').map((s) => s.trim());
-    return job.skills.some((skillStr) => skillList.some((ps) => skillStr.toLowerCase().includes(ps)));
-  }).slice(0, 6);
+  const matchingJobsList = useMemo(() => {
+    const skillList = preferences.skills.toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+    return catalogJobs
+      .filter((job) => job.skills.some((skillStr) => skillList.some((ps) => skillStr.toLowerCase().includes(ps))))
+      .slice(0, 6);
+  }, [catalogJobs, preferences.skills]);
 
   // 5. Resumes State
   const [resumes, setResumes] = useState<StoredResume[]>(() => {
@@ -1836,12 +1879,14 @@ export const CandidateDashboard: React.FC = () => {
           )}
 
           {/* TAB 6: THÔNG BÁO & CÀI ĐẶT */}
-          {activeTab === 'notifications' && (
-            <NotificationCenterPanel title="Thông báo ứng viên" />
-          )}
+          <Suspense fallback={<div style={{ padding: '24px', color: 'var(--color-outline)' }}>Đang tải...</div>}>
+            {activeTab === 'notifications' && (
+              <NotificationCenterPanel title="Thông báo ứng viên" />
+            )}
 
-          {/* TAB 7: QUYỀN RIÊNG TƯ & DSR */}
-          {activeTab === 'privacy-dsr' && <PrivacyDsrTab />}
+            {/* TAB 7: QUYỀN RIÊNG TƯ & DSR */}
+            {activeTab === 'privacy-dsr' && <PrivacyDsrTab />}
+          </Suspense>
         </main>
       </div>
 
@@ -1858,30 +1903,32 @@ export const CandidateDashboard: React.FC = () => {
         onCancel={() => setPendingDialog(null)}
       />
 
-      {improveModalCv && (
-        <CvImprovementWorkspace
-          mode="GENERAL"
-          cvId={improveModalCv.id}
-          baseVersionId={improveModalCv.latestVersionId || 'v0001'}
-          latestVersionNumber={improveModalCv.latestVersionNumber || 1}
-          cvTitle={improveModalCv.fileName}
-          onClose={() => setImproveModalCv(null)}
-          onVersionSaved={() => {
-            reloadVaultResumes();
-          }}
-        />
-      )}
+      <Suspense fallback={null}>
+        {improveModalCv && (
+          <CvImprovementWorkspace
+            mode="GENERAL"
+            cvId={improveModalCv.id}
+            baseVersionId={improveModalCv.latestVersionId || 'v0001'}
+            latestVersionNumber={improveModalCv.latestVersionNumber || 1}
+            cvTitle={improveModalCv.fileName}
+            onClose={() => setImproveModalCv(null)}
+            onVersionSaved={() => {
+              reloadVaultResumes();
+            }}
+          />
+        )}
 
-      {historyModalCv && (
-        <CvVersionHistoryModal
-          cvId={historyModalCv.id}
-          cvTitle={historyModalCv.fileName}
-          onClose={() => setHistoryModalCv(null)}
-          onVersionRestored={() => {
-            reloadVaultResumes();
-          }}
-        />
-      )}
+        {historyModalCv && (
+          <CvVersionHistoryModal
+            cvId={historyModalCv.id}
+            cvTitle={historyModalCv.fileName}
+            onClose={() => setHistoryModalCv(null)}
+            onVersionRestored={() => {
+              reloadVaultResumes();
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

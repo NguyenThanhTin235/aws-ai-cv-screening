@@ -18,15 +18,27 @@ export async function handleDisconnect(
 
   try {
     const ddb = deps.docClient || (docClient as unknown as DisconnectDeps['docClient']);
-    await ddb!.send(
-      new DeleteCommand({
-        TableName: deps.tableName || TABLE_NAME,
-        Key: {
-          PK: `WSCONN#${connectionId}`,
-          SK: 'METADATA'
-        }
-      })
-    );
+    const targetTable = deps.tableName || TABLE_NAME;
+    await Promise.allSettled([
+      ddb!.send(
+        new DeleteCommand({
+          TableName: targetTable,
+          Key: {
+            PK: `WSCONN#${connectionId}`,
+            SK: 'METADATA'
+          }
+        })
+      ),
+      ddb!.send(
+        new DeleteCommand({
+          TableName: targetTable,
+          Key: {
+            PK: `WSCONN_COMP#${connectionId}`,
+            SK: 'METADATA'
+          }
+        })
+      )
+    ]);
   } catch (err) {
     console.warn('[WS Disconnect Error]:', err);
   }

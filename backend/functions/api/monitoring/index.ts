@@ -5,7 +5,7 @@ import { SQSClient, ListMessageMoveTasksCommand } from '@aws-sdk/client-sqs';
 import { CloudTrailClient, LookupEventsCommand } from '@aws-sdk/client-cloudtrail';
 import { CostExplorerClient, GetCostAndUsageCommand, GetCostForecastCommand, GetAnomaliesCommand } from '@aws-sdk/client-cost-explorer';
 import { BudgetsClient, DescribeBudgetsCommand } from '@aws-sdk/client-budgets';
-import { PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { docClient, TABLE_NAME } from '../../../shared/dynamo-client.js';
 import { assertPermission, AuthError, requireActiveAuth } from '../../../shared/tenant-guard.js';
 import type { Permission } from '../../../shared/rbac/permissions.js';
@@ -183,22 +183,75 @@ async function getInfrastructure(
     add('sfn_duration_p90', 'AWS/States', 'ExecutionTime', dims, 'p90');
   }
   if (queries.length === 0) return { range, service, series: [], startTime: start.toISOString(), endTime: end.toISOString() };
-  const result = await cw.send(new GetMetricDataCommand({
-    StartTime: start,
-    EndTime: end,
-    MetricDataQueries: queries as never[],
-    ScanBy: 'TimestampAscending'
-  }));
+  const mergedById = new Map<string, { id: string; label: unknown; statusCode: unknown; timestamps: Date[]; values: number[] }>();
+  const allMessages: unknown[] = [];
+  let nextToken: string | undefined;
+  do {
+    const page = await cw.send(new GetMetricDataCommand({
+      StartTime: start,
+      EndTime: end,
+      MetricDataQueries: queries as never[],
+      ScanBy: 'TimestampAscending',
+      ...(nextToken ? { NextToken: nextToken } : {})
+    }));
+    const pageResults = ((page as { MetricDataResults?: Array<Record<string, unknown>> }).MetricDataResults || []);
+    for (const item of pageResults) {
+      const id = String(item.Id || '');
+      let existing = mergedById.get(id);
+      if (!existing) {
+        existing = { id, label: item.Label, statusCode: item.StatusCode, timestamps: [], values: [] };
+        mergedById.set(id, existing);
+      } else {
+        existing.statusCode = item.StatusCode;
+      }
+      existing.timestamps.push(...((item.Timestamps as Date[]) || []));
+      existing.values.push(...((item.Values as number[]) || []));
+    }
+    const pageMessages = (page as { Messages?: unknown[] }).Messages;
+    if (Array.isArray(pageMessages)) allMessages.push(...pageMessages);
+    nextToken = (page as { NextToken?: string }).NextToken;
+  } while (nextToken);
+
   return {
     range, service, startTime: start.toISOString(), endTime: end.toISOString(), periodSeconds: config.periodSeconds,
-    series: ((result as { MetricDataResults?: Array<Record<string, unknown>> }).MetricDataResults || []).map((item) => ({
-      id: item.Id,
-      label: item.Label,
-      statusCode: item.StatusCode,
-      values: ((item.Timestamps as Date[]) || []).map((timestamp, index) => ({ timestamp: timestamp instanceof Date ? timestamp.toISOString() : String(timestamp), value: ((item.Values as number[]) || [])[index] ?? null }))
+    series: Array.from(mergedById.values()).map((item) => ({
+      id: item.id,
+      label: item.label,
+      statusCode: item.statusCode,
+      values: item.timestamps.map((timestamp, index) => ({
+        timestamp: timestamp instanceof Date ? timestamp.toISOString() : String(timestamp),
+        value: item.values[index] ?? null
+      }))
     })),
-    messages: (result as { Messages?: unknown[] }).Messages || []
+    messages: allMessages
   };
+}
+
+async function boundedScanByEntityType(
+  ddb: { send(command: unknown): Promise<Record<string, unknown>> },
+  tableName: string,
+  entityType: string,
+  projectionExpression: string,
+  maxMatches = 500,
+  maxPages = 5
+): Promise<{ Items: Array<Record<string, unknown>> }> {
+  const matched: Array<Record<string, unknown>> = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const res = await ddb.send(new ScanCommand({
+      TableName: tableName,
+      FilterExpression: 'entityType = :type',
+      ProjectionExpression: projectionExpression,
+      ExpressionAttributeValues: { ':type': entityType },
+      Limit: maxMatches,
+      ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {})
+    }));
+    const batch = (res?.Items as Array<Record<string, unknown>> | undefined) || [];
+    matched.push(...batch);
+    exclusiveStartKey = res?.LastEvaluatedKey as Record<string, unknown> | undefined;
+    if (!exclusiveStartKey || matched.length >= maxMatches) break;
+  }
+  return { Items: matched.slice(0, maxMatches) };
 }
 
 export async function handleMonitoring(event: APIGatewayProxyEvent, deps: MonitoringDeps = {}): Promise<APIGatewayProxyResult> {
@@ -300,14 +353,21 @@ export async function handleMonitoring(event: APIGatewayProxyEvent, deps: Monito
       const body = event.body ? JSON.parse(event.body) as Record<string, unknown> : {};
       const nextStatus = String(body.status || '').toUpperCase();
       if (!['OPEN', 'ACKNOWLEDGED', 'RESOLVED'].includes(nextStatus)) return errorResponse('BAD_REQUEST', 'Trạng thái sự cố không hợp lệ.', 400);
-      const found = await ddb.send(new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: 'PK = :pk',
-        FilterExpression: 'incidentId = :id',
-        ExpressionAttributeValues: { ':pk': 'INCIDENT#ALL', ':id': incidentId },
-        Limit: 100
-      }));
-      const item = ((found.Items as Array<Record<string, unknown>>) || [])[0];
+      let item: Record<string, unknown> | undefined;
+      let incidentCursor: Record<string, unknown> | undefined;
+      for (let page = 0; page < 10; page++) {
+        const found = await ddb.send(new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: 'PK = :pk',
+          FilterExpression: 'incidentId = :id',
+          ExpressionAttributeValues: { ':pk': 'INCIDENT#ALL', ':id': incidentId },
+          Limit: 100,
+          ...(incidentCursor ? { ExclusiveStartKey: incidentCursor } : {})
+        }));
+        item = ((found.Items as Array<Record<string, unknown>>) || [])[0];
+        incidentCursor = found.LastEvaluatedKey as Record<string, unknown> | undefined;
+        if (item || !incidentCursor) break;
+      }
       if (!item) return errorResponse('NOT_FOUND', 'Không tìm thấy sự cố.', 404);
       const now = new Date().toISOString();
       await ddb.send(new UpdateCommand({
@@ -377,20 +437,8 @@ export async function handleMonitoring(event: APIGatewayProxyEvent, deps: Monito
           });
           const [metricResponse, scanResponse, evalVersionResponse] = await Promise.all([
             cw.send(new GetMetricDataCommand({ StartTime: start, EndTime: end, MetricDataQueries: queries as never[], ScanBy: 'TimestampAscending' })),
-            ddb.send(new ScanCommand({
-              TableName: tableName,
-              FilterExpression: 'entityType = :type',
-              ProjectionExpression: 'aiStatus, aiScore, matchLevel, updatedAt, evaluatedAt, tokenUsage, latencyMs',
-              ExpressionAttributeValues: { ':type': 'APPLICATION' },
-              Limit: 500
-            })).catch(() => ({ Items: [] })),
-            ddb.send(new ScanCommand({
-              TableName: tableName,
-              FilterExpression: 'entityType = :type',
-              ProjectionExpression: 'latencyMs',
-              ExpressionAttributeValues: { ':type': 'AI_EVAL_VERSION' },
-              Limit: 500
-            })).catch(() => ({ Items: [] }))
+            boundedScanByEntityType(ddb, tableName, 'APPLICATION', 'aiStatus, aiScore, matchLevel, updatedAt, evaluatedAt, tokenUsage, latencyMs', 500, 5).catch(() => ({ Items: [] })),
+            boundedScanByEntityType(ddb, tableName, 'AI_EVAL_VERSION', 'latencyMs', 500, 5).catch(() => ({ Items: [] }))
           ]);
           const apps = (scanResponse.Items as Array<Record<string, unknown>>) || [];
           const evalVersions = (evalVersionResponse.Items as Array<Record<string, unknown>>) || [];
@@ -461,7 +509,8 @@ export async function handleMonitoring(event: APIGatewayProxyEvent, deps: Monito
       const lookupMap: Record<string, 'EventName' | 'Username' | 'ResourceName'> = { eventName: 'EventName', username: 'Username', resourceName: 'ResourceName' };
       const lookupType = filterType ? lookupMap[filterType] : undefined;
       if (filterValue && !lookupType) return errorResponse('BAD_REQUEST', 'Loại bộ lọc CloudTrail không hợp lệ.', 400);
-      const cacheKey = `cloudtrail:${start.toISOString()}:${end.toISOString()}:${lookupType || ''}:${filterValue || ''}:${params.nextToken || ''}`;
+      const quantize5Min = (d: Date) => new Date(Math.floor(d.getTime() / 300_000) * 300_000).toISOString();
+      const cacheKey = `cloudtrail:${quantize5Min(start)}:${quantize5Min(end)}:${lookupType || ''}:${filterValue || ''}:${params.nextToken || ''}`;
       const cached = await withMonitoringCache({
         ddb, tableName, cacheKey, ttlSeconds: 120,
         fetcher: async () => {
@@ -479,16 +528,37 @@ export async function handleMonitoring(event: APIGatewayProxyEvent, deps: Monito
     }
 
     if (method === 'GET' && route === 'ops-audit') {
-      const result = await ddb.send(new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: 'PK = :pk',
-        ExpressionAttributeValues: { ':pk': 'AUDIT#OPS' },
-        ScanIndexForward: false,
-        Limit: 100
-      }));
+      const actionFilter = params.action && params.action !== 'ALL' ? params.action : undefined;
+      const actorFilter = params.actorId ? params.actorId : undefined;
+      const queryInput = actionFilter
+        ? {
+            TableName: tableName,
+            IndexName: 'GSI1',
+            KeyConditionExpression: 'GSI1PK = :pk',
+            ExpressionAttributeValues: { ':pk': `OPS_ACTION#${actionFilter}` },
+            ScanIndexForward: false,
+            Limit: 100
+          }
+        : actorFilter
+        ? {
+            TableName: tableName,
+            IndexName: 'GSI2',
+            KeyConditionExpression: 'GSI2PK = :pk',
+            ExpressionAttributeValues: { ':pk': `ACTOR#${actorFilter}` },
+            ScanIndexForward: false,
+            Limit: 100
+          }
+        : {
+            TableName: tableName,
+            KeyConditionExpression: 'PK = :pk',
+            ExpressionAttributeValues: { ':pk': 'AUDIT#OPS' },
+            ScanIndexForward: false,
+            Limit: 100
+          };
+      const result = await ddb.send(new QueryCommand(queryInput));
       let items = (result.Items as Array<Record<string, unknown>>) || [];
-      if (params.actorId) items = items.filter((item) => item.actorId === params.actorId);
-      if (params.action) items = items.filter((item) => item.action === params.action);
+      if (actorFilter) items = items.filter((item) => item.actorId === actorFilter);
+      if (actionFilter) items = items.filter((item) => item.action === actionFilter);
       return successResponse(items);
     }
 
@@ -518,12 +588,48 @@ export async function handleMonitoring(event: APIGatewayProxyEvent, deps: Monito
       const cached = await withMonitoringCache({
         ddb, tableName, cacheKey: 'finops:summary', ttlSeconds: 21_600, forceRefresh,
         fetcher: async () => {
+          // Single-flight 60s lock on cache miss so concurrent tabs do not stampede Cost Explorer ($0.03/miss)
+          if (!forceRefresh) {
+            try {
+              await ddb.send(new PutCommand({
+                TableName: tableName,
+                Item: { PK: 'LOCK#FINOPS_FETCH', SK: 'GLOBAL', expire_at: Math.floor(Date.now() / 1000) + 60 },
+                ConditionExpression: 'attribute_not_exists(PK) OR expire_at < :now',
+                ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) }
+              }));
+            } catch (lockErr) {
+              if ((lockErr as { name?: string }).name === 'ConditionalCheckFailedException') {
+                await new Promise((r) => setTimeout(r, 400));
+                const retryCache = await ddb.send(new GetCommand({
+                  TableName: tableName,
+                  Key: { PK: 'CACHE#MONITORING', SK: 'finops:summary' }
+                })).catch(() => ({ Item: undefined }));
+                const cachedPayload = (retryCache?.Item as Record<string, unknown> | undefined)?.payload;
+                if (cachedPayload && typeof cachedPayload === 'object' && Array.isArray((cachedPayload as { warnings?: unknown }).warnings)) {
+                  return cachedPayload as {
+                    currentMonthUsd: number;
+                    forecastMonthEndUsd: number;
+                    budgetLimitUsd: number | null;
+                    budgetUtilizationPct: number | null;
+                    aiPipeline: Record<string, unknown>;
+                    daily: Array<Record<string, unknown>>;
+                    byService: Array<{ service: string; amount: number }>;
+                    anomalies: unknown[];
+                    budgets: Array<Record<string, unknown>>;
+                    warnings: string[];
+                    currency: string;
+                    isEstimated: boolean;
+                  };
+                }
+              }
+            }
+          }
           const [costResult, forecastResult, anomalyResult, budgetResult, aiResult] = await Promise.allSettled([
             ce.send(new GetCostAndUsageCommand({ TimePeriod: { Start: monthStart, End: monthEnd }, Granularity: 'DAILY', Metrics: ['UnblendedCost'], GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }] })),
             ce.send(new GetCostForecastCommand({ TimePeriod: { Start: monthEnd, End: forecastEnd }, Metric: 'UNBLENDED_COST', Granularity: 'MONTHLY' })),
             ce.send(new GetAnomaliesCommand({ DateInterval: { StartDate: monthStart, EndDate: monthEnd }, MaxResults: 20 })),
             account ? budgets.send(new DescribeBudgetsCommand({ AccountId: account })) : Promise.resolve({ Budgets: [] }),
-            ddb.send(new ScanCommand({ TableName: tableName, FilterExpression: 'entityType = :type', ExpressionAttributeValues: { ':type': 'AI_EVAL_VERSION' }, ProjectionExpression: 'modelUsed, tokenUsage, evaluatedAt, latencyMs', Limit: 1000 }))
+            boundedScanByEntityType(ddb, tableName, 'AI_EVAL_VERSION', 'modelUsed, tokenUsage, evaluatedAt, latencyMs', 1000, 5)
           ]);
           const warnings: string[] = [];
           const costData = costResult.status === 'fulfilled' ? costResult.value as Record<string, unknown> : (warnings.push('Cost Explorer chưa khả dụng.'), {});
