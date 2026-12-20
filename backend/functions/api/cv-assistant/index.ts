@@ -492,10 +492,13 @@ async function ensureCvVersionStructured(
 }
 
 interface CvAnalysisTaskMessage {
+  taskType?: 'GENERAL_ANALYSIS' | 'JOB_OPTIMIZE';
   taskId: string;
   cvId: string;
   versionId: string;
   userId: string;
+  jobId?: string;
+  optId?: string;
 }
 
 async function markCvAnalysisTaskFailed(
@@ -637,6 +640,172 @@ async function processCvAnalysisTask(task: CvAnalysisTaskMessage, deps: CvAssist
   });
 }
 
+async function markJobOptimizeTaskFailed(
+  task: CvAnalysisTaskMessage,
+  ddb: { send: (cmd: unknown) => Promise<Record<string, unknown>> },
+  tableName: string,
+  errorMessage = 'Không thể tạo đề xuất tối ưu CV lúc này. Vui lòng thử lại.'
+): Promise<void> {
+  if (!task.jobId || !task.optId) return;
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `CV#${task.cvId}`, SK: `OPTIMIZE#${task.jobId}#${task.optId}` },
+        UpdateExpression: 'SET #status = :failed, errorMessage = :message, updatedAt = :now',
+        ConditionExpression: 'optId = :optId AND #status = :processing',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':failed': 'FAILED',
+          ':processing': 'PROCESSING',
+          ':optId': task.optId,
+          ':message': errorMessage,
+          ':now': new Date().toISOString()
+        }
+      })
+    );
+    await pushCvTaskWsEvent(ddb, tableName, task.userId, {
+      taskType: 'JOB_OPTIMIZE',
+      cvId: task.cvId,
+      versionId: task.versionId,
+      jobId: task.jobId,
+      optId: task.optId,
+      status: 'FAILED'
+    });
+  } catch {
+    // A newer task or terminal state already exists; do not overwrite it.
+  }
+}
+
+async function processJobOptimizeTask(task: CvAnalysisTaskMessage, deps: CvAssistantDeps = {}): Promise<void> {
+  if (!task.jobId || !task.optId) return;
+  const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const s3 = deps.s3Client || (defaultS3 as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+  const tableName = deps.tableName || TABLE_NAME;
+  const bucketName = deps.bucketName || QUARANTINE_BUCKET;
+  const optKey = { PK: `CV#${task.cvId}`, SK: `OPTIMIZE#${task.jobId}#${task.optId}` };
+
+  const taskRes = await ddb.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: optKey,
+      ConsistentRead: true
+    })
+  );
+  const taskItem = taskRes.Item as Record<string, unknown> | undefined;
+  if (
+    !taskItem ||
+    taskItem.status !== 'PROCESSING' ||
+    taskItem.optId !== task.optId ||
+    taskItem.userId !== task.userId
+  ) {
+    return;
+  }
+
+  const jobRes = await ddb.send(
+    new GetCommand({ TableName: tableName, Key: { PK: `JOB#${task.jobId}`, SK: 'METADATA' } })
+  );
+  const job = jobRes.Item as Record<string, unknown> | undefined;
+  if (!job) {
+    await markJobOptimizeTaskFailed(task, ddb, tableName, 'Không tìm thấy tin tuyển dụng mục tiêu.');
+    return;
+  }
+  const normalizedJob = normalizeJobForMatching(job);
+
+  const { cvItem, structuredDoc } = await ensureCvVersionStructured(
+    task.cvId,
+    task.versionId,
+    task.userId,
+    'candidate',
+    '',
+    undefined,
+    deps,
+    { skipAiStructuring: true }
+  );
+
+  const matchSk = `CV_MATCH#${task.jobId}#${task.cvId}#${task.versionId}`;
+  const matchRes = await ddb.send(
+    new GetCommand({ TableName: tableName, Key: { PK: `USER#${task.userId}`, SK: matchSk } })
+  );
+  const matchItem = matchRes.Item as Record<string, unknown> | undefined;
+  let matchResult: CandidateJobMatchResult | null = null;
+  if (matchItem?.resultS3Key) {
+    matchResult = await readS3Json<CandidateJobMatchResult>(s3, bucketName, String(matchItem.resultS3Key));
+  }
+  if (!matchResult) {
+    await markJobOptimizeTaskFailed(
+      task,
+      ddb,
+      tableName,
+      'Vui lòng chạy Khớp CV bằng AI với vị trí này trước khi tạo đề xuất tối ưu.'
+    );
+    return;
+  }
+
+  await assertAiQuotaAvailable(ddb, tableName, task.userId, 'OPTIMIZE');
+
+  const aiRes = await invokeStructuredBedrock({
+    systemPrompt: JOB_CV_OPTIMIZE_SYSTEM_PROMPT,
+    userPrompt: buildJobOptimizeUserPrompt(structuredDoc, normalizedJob, matchResult),
+    schema: JobSpecificOptimizationSchema,
+    maxTokens: 4096,
+    temperature: 0.2,
+    region,
+    client: deps.bedrockClient as { send: (cmd: unknown) => Promise<unknown> } | undefined
+  });
+  await consumeAiQuota(ddb, tableName, task.userId, 'OPTIMIZE');
+
+  const sanitizedRecs = validateAndSanitizeRecommendations(structuredDoc, aiRes.data.recommendations);
+  const finalOpt: JobSpecificOptimizationResult = {
+    ...aiRes.data,
+    targetJobId: task.jobId,
+    recommendations: sanitizedRecs
+  };
+
+  const proposalS3Key = `cv-artifacts/vault/${cvItem.userId}/${task.cvId}/optimize_${task.jobId}_${task.optId}.json`;
+  await writeS3Json(s3, bucketName, proposalS3Key, finalOpt);
+
+  const now = new Date().toISOString();
+  const decisionMap: Record<string, unknown> = {};
+  for (const rec of sanitizedRecs) {
+    decisionMap[rec.recommendationId] = {
+      status: 'PENDING',
+      rewriteCount: 0
+    };
+  }
+
+  await ddb.send(
+    new UpdateCommand({
+      TableName: tableName,
+      Key: optKey,
+      UpdateExpression:
+        'SET #status = :completed, proposalS3Key = :proposalS3Key, decisionMap = :decisionMap, modelUsed = :modelUsed, tokenUsage = :tokenUsage, latencyMs = :latencyMs, updatedAt = :now REMOVE errorMessage',
+      ConditionExpression: 'optId = :optId AND #status = :processing',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':completed': 'COMPLETED',
+        ':processing': 'PROCESSING',
+        ':optId': task.optId,
+        ':proposalS3Key': proposalS3Key,
+        ':decisionMap': decisionMap,
+        ':modelUsed': aiRes.modelId,
+        ':tokenUsage': aiRes.usage,
+        ':latencyMs': aiRes.latencyMs,
+        ':now': now
+      }
+    })
+  );
+
+  await pushCvTaskWsEvent(ddb, tableName, task.userId, {
+    taskType: 'JOB_OPTIMIZE',
+    cvId: task.cvId,
+    versionId: task.versionId,
+    jobId: task.jobId,
+    optId: task.optId,
+    status: 'COMPLETED'
+  });
+}
+
 export async function handleCvAnalysisWorker(event: SQSEvent, deps: CvAssistantDeps = {}): Promise<SQSBatchResponse> {
   const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
   const ddb = deps.docClient || (docClient as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
@@ -649,6 +818,10 @@ export async function handleCvAnalysisWorker(event: SQSEvent, deps: CvAssistantD
         batchItemFailures.push({ itemIdentifier: record.messageId });
         continue;
       }
+      if (parsed.taskType === 'JOB_OPTIMIZE' && (!parsed.jobId || !parsed.optId)) {
+        batchItemFailures.push({ itemIdentifier: record.messageId });
+        continue;
+      }
       task = parsed as CvAnalysisTaskMessage;
     } catch {
       batchItemFailures.push({ itemIdentifier: record.messageId });
@@ -657,11 +830,24 @@ export async function handleCvAnalysisWorker(event: SQSEvent, deps: CvAssistantD
 
     const receiveCount = Number(record.attributes.ApproximateReceiveCount || 1);
     try {
-      await processCvAnalysisTask(task, deps);
+      if (task.taskType === 'JOB_OPTIMIZE') {
+        await processJobOptimizeTask(task, deps);
+      } else {
+        await processCvAnalysisTask(task, deps);
+      }
     } catch (error) {
       const isQuotaFailure = error instanceof QuotaExceededError;
       if (isQuotaFailure || receiveCount >= CV_ANALYSIS_MAX_RECEIVE_COUNT) {
-        await markCvAnalysisTaskFailed(task, ddb, tableName);
+        if (task.taskType === 'JOB_OPTIMIZE') {
+          await markJobOptimizeTaskFailed(
+            task,
+            ddb,
+            tableName,
+            isQuotaFailure ? error.message : undefined
+          );
+        } else {
+          await markCvAnalysisTaskFailed(task, ddb, tableName);
+        }
       }
       if (!isQuotaFailure) {
         batchItemFailures.push({ itemIdentifier: record.messageId });
@@ -1699,6 +1885,65 @@ export async function handleCvAssistant(
         });
       }
 
+      if (endpointType === 'cv-optimize' && method === 'GET') {
+        const reqCvId = String(queryParams.cvId || '');
+        const reqOptId = String(queryParams.optId || '');
+        if (!reqCvId || !reqOptId) {
+          return errorResponse('BAD_REQUEST', 'Thiếu cvId hoặc optId để kiểm tra trạng thái tối ưu CV.', 400);
+        }
+
+        const optRes = await ddb.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `CV#${reqCvId}`, SK: `OPTIMIZE#${jobId}#${reqOptId}` },
+            ConsistentRead: true
+          })
+        );
+        const optItem = optRes.Item as Record<string, unknown> | undefined;
+        if (!optItem) {
+          return errorResponse('NOT_FOUND', 'Không tìm thấy tác vụ tối ưu CV.', 404);
+        }
+        if (optItem.userId !== user.userId && user.platformRole !== 'super_admin') {
+          return errorResponse('FORBIDDEN', 'Bạn không có quyền xem tác vụ tối ưu CV này.', 403);
+        }
+
+        const baseVersionId = String(optItem.baseVersionId || 'v0001');
+        const status = String(optItem.status || 'PROCESSING');
+        let optimization: JobSpecificOptimizationResult | null = null;
+        let structuredDocument: StructuredCvDocument | null = null;
+        if (status === 'COMPLETED' && optItem.proposalS3Key) {
+          optimization = await readS3Json<JobSpecificOptimizationResult>(
+            s3,
+            bucketName,
+            String(optItem.proposalS3Key)
+          );
+          const { structuredDoc } = await ensureCvVersionStructured(
+            reqCvId,
+            baseVersionId,
+            String(optItem.userId),
+            user.platformRole,
+            user.email,
+            user.fullName,
+            deps,
+            { skipAiStructuring: true }
+          );
+          structuredDocument = structuredDoc;
+        }
+
+        return successResponse({
+          optId: reqOptId,
+          cvId: reqCvId,
+          versionId: baseVersionId,
+          jobId,
+          targetJobTitle: String(optItem.targetJobTitle || normalizedJob.title),
+          status,
+          errorMessage: optItem.errorMessage ? String(optItem.errorMessage) : null,
+          decisionMap: (optItem.decisionMap as Record<string, unknown>) || {},
+          structuredDocument,
+          optimization
+        });
+      }
+
       if (endpointType === 'cv-optimize' && method === 'POST') {
         const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
         const reqCvId = String(body.cvId || '');
@@ -1738,6 +1983,68 @@ export async function handleCvAssistant(
 
         await assertAiQuotaAvailable(ddb, tableName, user.userId, 'OPTIMIZE');
 
+        const optId = `opt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const queueUrl = deps.analysisQueueUrl || CV_ANALYSIS_QUEUE_URL;
+        if (queueUrl) {
+          const now = new Date().toISOString();
+          const task: CvAnalysisTaskMessage = {
+            taskType: 'JOB_OPTIMIZE',
+            taskId: optId,
+            optId,
+            jobId,
+            cvId: reqCvId,
+            versionId: reqVerId,
+            userId: user.userId
+          };
+          await ddb.send(
+            new PutCommand({
+              TableName: tableName,
+              Item: {
+                PK: `CV#${reqCvId}`,
+                SK: `OPTIMIZE#${jobId}#${optId}`,
+                GSI1PK: `USER#${user.userId}`,
+                GSI1SK: `OPT#${now}#${jobId}`,
+                entityType: 'JOB_OPTIMIZATION',
+                optId,
+                userId: user.userId,
+                cvId: reqCvId,
+                baseVersionId: reqVerId,
+                jobId,
+                targetJobTitle: normalizedJob.title,
+                jobUpdatedAt: normalizedJob.updatedAt,
+                status: 'PROCESSING',
+                decisionMap: {},
+                createdAt: now,
+                updatedAt: now,
+                expire_at: Math.floor(Date.now() / 1000) + 90 * 86400
+              }
+            })
+          );
+          try {
+            const sqs = deps.sqsClient || (defaultSqs as unknown as { send: (cmd: unknown) => Promise<Record<string, unknown>> });
+            await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: JSON.stringify(task) }));
+          } catch {
+            await markJobOptimizeTaskFailed(task, ddb, tableName);
+            return errorResponse('OPTIMIZE_QUEUE_FAILED', 'Không thể xếp hàng yêu cầu tối ưu CV. Vui lòng thử lại.', 503);
+          }
+
+          return successResponse(
+            {
+              optId,
+              cvId: reqCvId,
+              versionId: reqVerId,
+              jobId,
+              targetJobTitle: normalizedJob.title,
+              status: 'PROCESSING',
+              decisionMap: {},
+              structuredDocument: structuredDoc,
+              optimization: null
+            },
+            undefined,
+            202
+          );
+        }
+
         const aiRes = await invokeStructuredBedrock({
           systemPrompt: JOB_CV_OPTIMIZE_SYSTEM_PROMPT,
           userPrompt: buildJobOptimizeUserPrompt(structuredDoc, normalizedJob, matchResult),
@@ -1759,7 +2066,6 @@ export async function handleCvAssistant(
           recommendations: sanitizedRecs
         };
 
-        const optId = `opt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         const proposalS3Key = `cv-artifacts/vault/${cvItem.userId}/${reqCvId}/optimize_${jobId}_${optId}.json`;
         await writeS3Json(s3, bucketName, proposalS3Key, finalOpt);
 

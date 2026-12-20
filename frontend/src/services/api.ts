@@ -786,6 +786,66 @@ class ApiService {
         body: JSON.stringify(payload)
       }
     );
+    if (res.data.status === 'COMPLETED' && res.data.optimization) {
+      return res.data;
+    }
+    if (res.data.status !== 'PROCESSING' || !res.data.optId) {
+      throw new ApiError('Không nhận được trạng thái hợp lệ cho tác vụ tối ưu CV.', 500, 'CV_OPTIMIZE_INVALID_STATE');
+    }
+
+    const optId = String(res.data.optId);
+    const cvId = String(res.data.cvId || payload.cvId);
+    const deadline = Date.now() + 5 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
+      const status = await this.getJobCvOptimization(jobId, cvId, optId);
+      if (status.status === 'FAILED') {
+        throw new ApiError(
+          status.errorMessage || 'Không thể tạo đề xuất tối ưu CV lúc này. Vui lòng thử lại.',
+          500,
+          'CV_OPTIMIZE_FAILED'
+        );
+      }
+      if (status.status === 'COMPLETED' && status.optimization) {
+        return {
+          optId: status.optId,
+          cvId: status.cvId,
+          versionId: status.versionId,
+          jobId: status.jobId,
+          targetJobTitle: status.targetJobTitle,
+          status: 'COMPLETED',
+          decisionMap: status.decisionMap || {},
+          structuredDocument: status.structuredDocument || res.data.structuredDocument,
+          optimization: status.optimization
+        };
+      }
+    }
+    throw new ApiError(
+      'Yêu cầu tối ưu CV vẫn đang được xử lý. Vui lòng thử lại sau ít phút.',
+      408,
+      'CV_OPTIMIZE_PENDING'
+    );
+  }
+
+  public async getJobCvOptimization(
+    jobId: string,
+    cvId: string,
+    optId: string
+  ): Promise<{
+    optId: string;
+    cvId: string;
+    versionId: string;
+    jobId: string;
+    targetJobTitle: string;
+    status: string;
+    errorMessage?: string | null;
+    decisionMap: Record<string, RecommendationDecisionState>;
+    structuredDocument: StructuredCvDocument | null;
+    optimization: JobSpecificOptimizationResult | null;
+  }> {
+    const res = await this.request<ApiResponse<any>>(
+      `/api/v1/jobs/${encodeURIComponent(jobId)}/cv-optimize?cvId=${encodeURIComponent(cvId)}&optId=${encodeURIComponent(optId)}`
+    );
     return res.data;
   }
 

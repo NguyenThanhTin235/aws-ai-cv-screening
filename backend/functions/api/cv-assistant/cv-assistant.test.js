@@ -678,3 +678,188 @@ test('CV Assistant supports API Gateway {proxy+} pathParameters without explicit
   const matchBody = JSON.parse(matchRes.body);
   assert.equal(matchBody.data.match, null);
 });
+
+test('POST /jobs/{id}/cv-optimize queues async task (202), worker completes it, and GET returns COMPLETED', async () => {
+  const doc = makeSampleCvDoc();
+  const matchResult = {
+    matchingScore: 78,
+    matchBand: 'POTENTIAL_MATCH',
+    scoreBreakdown: {
+      technicalSkills: { score: 32, maxScore: 40, reason: 'Khớp Node.js, TypeScript' },
+      workExperienceAndProjects: { score: 24, maxScore: 30, reason: 'Đủ kinh nghiệm' },
+      educationAndCertifications: { score: 12, maxScore: 15, reason: 'Đáp ứng tốt' },
+      softSkillsAndPresentation: { score: 10, maxScore: 15, reason: 'Trình bày rõ ràng' }
+    },
+    matchedSkills: [
+      { skill: 'Node.js', requirementType: 'REQUIRED', evidenceBlockIds: ['sk_01'], evidenceNote: 'Có kinh nghiệm thực tế' }
+    ],
+    missingOrUnstatedSkills: [],
+    relevantExperiences: [],
+    unmetRequirements: [],
+    strengthsToHighlight: ['Node.js', 'TypeScript'],
+    improvementAreas: ['Làm rõ kết quả dự án'],
+    overallExplanation: 'Ứng viên phù hợp tốt với yêu cầu Backend Engineer của vị trí này.'
+  };
+  const optOutput = {
+    targetJobId: 'job_1',
+    optimizationSummary: 'Nhấn mạnh kinh nghiệm Node.js và TypeScript cho vị trí Backend.',
+    recommendations: [
+      {
+        recommendationId: 'rec_opt_1',
+        section: 'SUMMARY',
+        targetBlockId: 'summary_01',
+        changeType: 'REWRITE',
+        priority: 'HIGH',
+        currentContent: doc.summary.content,
+        proposedContent: 'Kỹ sư Backend Node.js và TypeScript với 3 năm kinh nghiệm xây dựng API.',
+        rationale: 'Tập trung đúng từ khóa của vị trí tuyển dụng.',
+        requiresCandidateConfirmation: false,
+        groundingEvidenceBlockIds: ['summary_01']
+      }
+    ]
+  };
+
+  const store = new Map();
+  const s3Store = new Map([
+    ['cv-artifacts/vault/usr_cdd_1/cv_1/structured_v0001.json', JSON.stringify(doc)],
+    ['cv-artifacts/vault/usr_cdd_1/cv_1/match_job_1.json', JSON.stringify(matchResult)]
+  ]);
+  const queuedMessages = [];
+
+  store.set('JOB#job_1|METADATA', {
+    jobId: 'job_1',
+    title: 'Backend Engineer',
+    description: 'Build APIs with Node.js and TypeScript',
+    requirements: ['Node.js', 'TypeScript'],
+    updatedAt: '2026-01-01T00:00:00Z'
+  });
+  store.set('USER#usr_cdd_1|CV#cv_1', {
+    cvId: 'cv_1',
+    userId: 'usr_cdd_1',
+    title: 'CV Backend',
+    latestVersionId: 'v0001'
+  });
+  store.set('CV#cv_1|VER#v0001', {
+    cvId: 'cv_1',
+    versionId: 'v0001',
+    userId: 'usr_cdd_1',
+    versionType: 'ORIGINAL',
+    structuredJsonS3Key: 'cv-artifacts/vault/usr_cdd_1/cv_1/structured_v0001.json'
+  });
+  store.set('USER#usr_cdd_1|CV_MATCH#job_1#cv_1#v0001', {
+    resultS3Key: 'cv-artifacts/vault/usr_cdd_1/cv_1/match_job_1.json'
+  });
+
+  const mockDdb = {
+    async send(cmd) {
+      const name = cmd.constructor.name;
+      if (name === 'GetCommand') {
+        const key = `${cmd.input.Key.PK}|${cmd.input.Key.SK}`;
+        return { Item: store.get(key) };
+      }
+      if (name === 'PutCommand') {
+        const key = `${cmd.input.Item.PK}|${cmd.input.Item.SK}`;
+        store.set(key, { ...cmd.input.Item });
+        return {};
+      }
+      if (name === 'UpdateCommand') {
+        const key = `${cmd.input.Key.PK}|${cmd.input.Key.SK}`;
+        const existing = store.get(key) || {};
+        if (cmd.input.ExpressionAttributeValues?.[':completed']) {
+          store.set(key, {
+            ...existing,
+            status: 'COMPLETED',
+            proposalS3Key: cmd.input.ExpressionAttributeValues[':proposalS3Key'],
+            decisionMap: cmd.input.ExpressionAttributeValues[':decisionMap']
+          });
+        }
+        return {};
+      }
+      if (name === 'QueryCommand') {
+        return { Items: [] };
+      }
+      return {};
+    }
+  };
+  const mockS3 = {
+    async send(cmd) {
+      if (cmd.constructor.name === 'PutObjectCommand') {
+        s3Store.set(cmd.input.Key, cmd.input.Body);
+        return {};
+      }
+      return {
+        Body: { async transformToString() { return s3Store.get(cmd.input.Key); } }
+      };
+    }
+  };
+  const mockSqs = {
+    async send(cmd) {
+      queuedMessages.push(JSON.parse(cmd.input.MessageBody));
+      return { MessageId: 'msg_opt_1' };
+    }
+  };
+  const mockBedrock = {
+    async send() {
+      return {
+        output: { message: { content: [{ text: JSON.stringify(optOutput) }] } },
+        usage: { inputTokens: 100, outputTokens: 200, totalTokens: 300 }
+      };
+    }
+  };
+
+  const deps = {
+    docClient: mockDdb,
+    s3Client: mockS3,
+    sqsClient: mockSqs,
+    bedrockClient: mockBedrock,
+    analysisQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/cv-analysis-queue',
+    tableName: 'test-table',
+    bucketName: 'test-bucket'
+  };
+
+  const postRes = await handleCvAssistant(
+    makeCandidateEvent({
+      httpMethod: 'POST',
+      path: '/api/v1/jobs/job_1/cv-optimize',
+      pathParameters: { id: 'job_1' },
+      body: JSON.stringify({ cvId: 'cv_1', versionId: 'v0001' })
+    }),
+    deps
+  );
+  assert.equal(postRes.statusCode, 202);
+  const postData = JSON.parse(postRes.body).data;
+  assert.equal(postData.status, 'PROCESSING');
+  assert.equal(queuedMessages.length, 1);
+  assert.equal(queuedMessages[0].taskType, 'JOB_OPTIMIZE');
+  assert.equal(queuedMessages[0].optId, postData.optId);
+
+  const workerRes = await handleCvAnalysisWorker(
+    {
+      Records: [
+        {
+          messageId: 'msg_opt_1',
+          body: JSON.stringify(queuedMessages[0]),
+          attributes: { ApproximateReceiveCount: '1' }
+        }
+      ]
+    },
+    deps
+  );
+  assert.deepEqual(workerRes.batchItemFailures, []);
+
+  const getRes = await handleCvAssistant(
+    makeCandidateEvent({
+      httpMethod: 'GET',
+      path: '/api/v1/jobs/job_1/cv-optimize',
+      pathParameters: { id: 'job_1' },
+      queryStringParameters: { cvId: 'cv_1', optId: postData.optId }
+    }),
+    deps
+  );
+  assert.equal(getRes.statusCode, 200);
+  const getData = JSON.parse(getRes.body).data;
+  assert.equal(getData.status, 'COMPLETED');
+  assert.equal(getData.optId, postData.optId);
+  assert.equal(getData.optimization.recommendations.length, 1);
+  assert.ok(getData.structuredDocument);
+});
